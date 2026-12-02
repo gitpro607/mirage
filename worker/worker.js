@@ -21,11 +21,24 @@ async function bytesFromJson(j){ let d = (j.data && j.data[0]) || (j.images && j
 // ── providers (each only runs when its key is set as a Worker secret)
 const PROVIDERS = [
   {id:'hf', key:'HF_TOKEN', name:'Hugging Face', run: async function(env, p){
-    const r = await fetch('https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell', {method:'POST', headers:{'Authorization':'Bearer '+env.HF_TOKEN,'content-type':'application/json','accept':'image/jpeg'}, body: JSON.stringify({inputs: p, parameters:{num_inference_steps: 4}})});
-    if (r.ok && (r.headers.get('content-type')||'').indexOf('image/') === 0) return {bin: new Uint8Array(await r.arrayBuffer())};
-    const r2 = await fetch('https://router.huggingface.co/v1/images/generations', {method:'POST', headers:{'Authorization':'Bearer '+env.HF_TOKEN,'content-type':'application/json'}, body: JSON.stringify({model:'black-forest-labs/FLUX.1-schnell', prompt: p, response_format:'b64_json'})});
-    if (r2.ok){ const bin = await bytesFromJson(await r2.json()); if (bin) return {bin: bin}; }
-    return {status: r2.status || r.status, body: (await r2.text().catch(function(){ return ''; })) || ''}; }},
+    const H = {'Authorization':'Bearer '+env.HF_TOKEN,'content-type':'application/json'}; const log = [];
+    const routes = [
+      ['together', 'https://router.huggingface.co/together/v1/images/generations', {model:'black-forest-labs/FLUX.1-schnell', prompt: p, response_format:'b64_json', n:1}],
+      ['nebius', 'https://router.huggingface.co/nebius/v1/images/generations', {model:'black-forest-labs/flux-schnell', prompt: p, response_format:'b64_json'}],
+      ['fal', 'https://router.huggingface.co/fal-ai/fal-ai/flux/schnell', {prompt: p, num_inference_steps: 4}],
+      ['hf-inference', 'https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell', {inputs: p}],
+    ];
+    for (const rt of routes){
+      try { const r = await fetch(rt[1], {method:'POST', headers: H, body: JSON.stringify(rt[2])});
+        const ct = r.headers.get('content-type') || '';
+        if (r.ok && ct.indexOf('image/') === 0) return {bin: new Uint8Array(await r.arrayBuffer())};
+        const body = await r.text();
+        if (r.ok){ try { const bin = await bytesFromJson(JSON.parse(body)); if (bin) return {bin: bin}; } catch(e){} }
+        log.push(rt[0] + ':' + r.status + ':' + body.slice(0, 60));
+        if (r.status === 402) return {status: 402, body: log.join(' | ')};
+      } catch (e) { log.push(rt[0] + ':err:' + String(e).slice(0, 60)); }
+    }
+    return {status: 404, body: log.join(' | ')}; }},
   {id:'together', key:'TOGETHER_KEY', name:'Together AI', run: async function(env, p){
     const r = await fetch('https://api.together.xyz/v1/images/generations', {method:'POST', headers:{'Authorization':'Bearer '+env.TOGETHER_KEY,'content-type':'application/json'}, body: JSON.stringify({model:'black-forest-labs/FLUX.1-schnell-Free', prompt: p, width: 768, height: 960, steps: 4, n: 1, response_format:'b64_json'})});
     if (r.ok){ const bin = await bytesFromJson(await r.json()); if (bin) return {bin: bin}; } return {status: r.status, body: await r.text().catch(function(){ return ''; })}; }},
