@@ -2284,6 +2284,20 @@ const PhotoGen = {
       const b = await this.fetchImg(`casual selfie used as an Instagram profile picture of ${AP[p.id]}, looking at the camera, ${FACE}`);
       if(b){ await this.keep(key, b, p.id, true); refreshAvatars(); } await sleep(300); } },
 };
+
+// ── Nightly photo pool on the server (grows every night from leftover free budget + backup providers)
+const Pool = {
+  idx(){ let d = Store.get('pool'); if(!d){ d = {items:[], since:0}; Store.mem.pool = d; } return d; },
+  async sync(){ if(!CFG.key) return; try{ const d = this.idx(); const r = await fetch(API + '/pool?since=' + d.since, {headers:{'x-mirage-key':CFG.key}}); if(!r.ok) return; const j = await r.json();
+      (j.items||[]).forEach(it => { if(!d.items.some(x => x.id === it.id)) d.items.push(it); d.since = Math.max(d.since, it.at||0); }); Store.put('pool', d, 500); }catch(e){} },
+  async feedQueue(){ if(!CFG.key) return; try{ const u = await (await fetch(API + '/usage', {headers:{'x-mirage-key':CFG.key}})).json(); if((u.queue||0) >= 250) return;
+      const jobs = []; for(let i = 0; i < 150; i++){ const p = pickA(PERSONAS); const img = imgFor(p, pickA(['selfie', 'selfie', ...kindsOf(p)])); if(img.t !== 'gen') continue; jobs.push({p: genPrompt(img), pid: p.id, m: img.m || 'me', d: photoDesc({img, by:p.id})}); }
+      await fetch(API + '/queue', {method:'POST', headers:{'content-type':'application/json','x-mirage-key':CFG.key}, body: JSON.stringify({jobs})}); }catch(e){} },
+  pick(pid, face){ const d = this.idx(); S.genShown ||= {}; const ok = d.items.filter(x => x.pid === pid && now() - (S.genShown['pool|'+x.id]||0) > 50*60000 && (face ? (x.m === 'me' || x.m === 'grp') : (x.m === 'thing' || x.m === 'none')));
+    if(!ok.length) return null; const it = pickA(ok); S.genShown['pool|'+it.id] = now(); saveS(); return it; },
+  async src(it){ const key = 'pool|'+it.id; const idx = PhotoGen.idx(); if(idx[key] && BLOBURL[idx[key].b]) return BLOBURL[idx[key].b];
+    try{ const r = await fetch(API + '/pool/img?id=' + encodeURIComponent(it.id), {headers:{'x-mirage-key':CFG.key}}); if(!r.ok) return null; return PhotoGen.keep(key, await r.blob(), it.pid, it.m === 'me' || it.m === 'grp'); }catch(e){ return null; } },
+};
 async function genSrc(img, mode){
   const idx = PhotoGen.idx(), key = genKey(img);
   if(idx[key] && BLOBURL[idx[key].b]) return BLOBURL[idx[key].b];
@@ -2291,6 +2305,7 @@ async function genSrc(img, mode){
   if(img.story){ const any = Object.entries(idx).filter(([k, v]) => !k.startsWith('avatar|') && v.pid === img.pid && BLOBURL[v.b]); if(any.length){ const [k] = pickA(any); img.alt = k; return BLOBURL[idx[k].b]; } }
   const allow = mode !== 'grid' || PhotoGen.gridLeft-- > 0;
   if(allow && !PhotoGen.out && CFG.key){ const b = await PhotoGen.fetchImg(genPrompt(img)); if(b) return PhotoGen.keep(key, b, img.pid, img.m === 'me' || img.m === 'grp' || !img.m); }
+  if(CFG.key){ const it = Pool.pick(img.pid, img.m !== 'thing' && img.m !== 'none'); if(it){ const u = await Pool.src(it); if(u){ img.alt = 'pool|'+it.id; img.poolDesc = it.d; return u; } } }
   const k = PhotoGen.reuse(img.pid); if(k){ img.alt = k; return BLOBURL[idx[k].b]; }
   const p = PBY[img.pid]; if(p && p.face && img.m !== 'thing' && img.m !== 'none'){ const f = FACE_BY[p.face]; const opts = [p.face].concat((f && f.variants) || []); return `img/p/${opts[(img.s||0) % opts.length]}.jpg`; }
   return Scenes.url(SCENE_KINDS.includes(img.k) ? img.k : pickA(['city','sunset','sky']), img.s || 1, img.x); }
@@ -2314,7 +2329,7 @@ nextPosts = function(n, startAt){ const res = _nextPosts(n, startAt); res.forEac
     if(post.img && post.img.m === 'grp' && post.cap && !post.cap.includes('@')) post.cap += ' w/ ' + [].concat(post.img.w).map(id=>'@'+PBY[id].u).join(' ');
   }); return res; };
 const _photoDesc = photoDesc;
-photoDesc = function(post){ const i = post.img || {}; if(i.t !== 'gen') return _photoDesc(post); const p = PBY[i.pid]; const nm = p ? p.name.split(' ')[0] : 'them';
+photoDesc = function(post){ const i = post.img || {}; if(i.t !== 'gen') return _photoDesc(post); if(i.poolDesc) return i.poolDesc; const p = PBY[i.pid]; const nm = p ? p.name.split(' ')[0] : 'them';
   if(i.m === 'thing') return `photo of ${i.th} (no faces)`;
   const scene = i.k === 'neon' ? `in front of a neon sign that says "${i.x}"` : (KIND_SCENE[i.k] || 'a candid moment');
   if(i.m === 'none') return `photo ${scene}, no people in it`;
@@ -2327,7 +2342,7 @@ personOf = function(u){ const r = _personOf(u); if(r && r.p && !(S && S.pav && S
 
 // ── Start-up hooks
 const _startApp = startApp;
-startApp = function(){ _startApp(); News.load(); setInterval(() => News.load(), 3600000); setTimeout(() => PhotoGen.ensureAvatars(), 6000);
+startApp = function(){ _startApp(); News.load(); setInterval(() => { News.load(); Pool.sync(); }, 3600000); Pool.sync(); setTimeout(() => Pool.feedQueue(), 12000); setTimeout(() => PhotoGen.ensureAvatars(), 6000);
   if(!CFG.key) setTimeout(askKey, 900); };
 function askKey(){
   UI.sheet((sh, close) => {
@@ -2352,7 +2367,9 @@ openSettings = function(){
       sc.append(h('div',{class:'grouphd'},'AI people & photos'),
         h('div',{class:'settingsrow'}, h('div',{style:{flex:1,minWidth:0}}, h('div',null,'Free AI left today'), h('div',{class:'small'}, usage ? `${pct}% left · about ${Math.floor(usage.left/(S.settings.photoQ==='sharp'?175:110))} photos · resets at 1:00` : (CFG.key ? 'Checking…' : 'No key yet')), usage ? h('div',{class:'vibe',style:{marginTop:'8px',padding:'0',background:'none'}}, h('div',{class:'bar'},h('i',{style:{width:pct+'%'}}))) : null)),
         h('div',{class:'settingsrow'}, h('div',null,h('div',null,'Speed'),h('div',{class:'small'},'Smart thinks first: a bit better, slower, uses more of the daily budget.')), seg([['quick','Fast'],['default','Smart']], AI.tier(), v=>{ S.settings.tier=v; saveS(); })),
-        h('div',{class:'settingsrow'}, h('div',null,h('div',null,'Backup photos'),h('div',{class:'small'}, !usage ? '…' : usage.hf === true ? 'Hugging Face is on: when today\'s photos run out, it makes extra ones (a few dozen a month).' : usage.hf === 'out' ? 'Hugging Face credits are used up this month.' : 'Off. No backup provider connected.'))),
+        h('div',{class:'settingsrow'}, h('div',null,h('div',null,'Photo pool'),h('div',{class:'small'}, usage ? `${usage.pool||0} photos on your server, ${usage.queue||0} waiting. Every night the server turns leftover free budget into new photos, so the pool keeps growing.` : '…'))),
+        h('div',{class:'settingsrow'}, h('div',{style:{flex:1,minWidth:0}},h('div',null,'Photo providers'),h('div',{class:'small'}, 'Tried in this order when the free budget runs out.'), ...(usage && usage.providers ? [h('div',{class:'small',style:{marginTop:'6px',lineHeight:'1.6'}}, ['Cloudflare: ' + (usage.left > 0 ? 'on' : 'used up today')].concat(usage.providers.map(p => p.name + ': ' + (!p.on ? 'no key' : p.out ? 'used up today' : (p.last && p.last.status && p.last.status !== 200 ? 'error ' + p.last.status : 'on')))).join(' · '))] : []))),
+        h('div',{class:'settingsrow',hidden:true}, h('div',null,h('div',null,'Backup photos'),h('div',{class:'small'}, !usage ? '…' : usage.hf === true ? 'Hugging Face is on: when today\'s photos run out, it makes extra ones (a few dozen a month).' : usage.hf === 'out' ? 'Hugging Face credits are used up this month.' : 'Off. No backup provider connected.'))),
         h('div',{class:'settingsrow'}, h('div',null,h('div',null,'Photo quality'),h('div',{class:'small'},'Normal: about 80 photos a day. Sharp: more detail, about 50.')), seg([['normal','Normal'],['sharp','Sharp']], S.settings.photoQ==='sharp'?'sharp':'normal', v=>{ S.settings.photoQ=v; saveS(); })),
         h('div',{class:'settingsrow'}, h('div',null,h('div',null,'AI photos on this phone'),h('div',{class:'small'}, `${PhotoGen.count()} made so far. When the daily budget runs out, these come back (never the same one within 50 minutes).`))),
         h('div',{class:'settingsrow',style:{flexDirection:'column',alignItems:'stretch'}}, h('div',null,'App key'), h('div',{style:{display:'flex',gap:'8px',marginTop:'6px'}}, keyIn, saveKey), h('div',{class:'small',style:{marginTop:'6px'}},'This key unlocks your free AI server so nobody else can use up your daily budget. Don\'t share it.')));
