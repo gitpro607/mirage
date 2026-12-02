@@ -1056,7 +1056,7 @@ function followerCount(){ let n = Object.values(S.followers).filter(t=>t<=now())
 function curve(p, fin){ const t = Math.max(0,(now()-p.at)/1000); return fin*(1-Math.exp(-t/(p.tau||120))); }
 function likesOf(p){ if(p.by!=='me') return p.likes + (p.liked?1:0); return Math.round(curve(p, p.fin||0)) + (p.liked?1:0); }
 function visibleComments(p){ return (p.com||[]).filter(c=>c.at<=now()); }
-function commentCount(p){ if(p.by!=='me') return Math.max(p.ncom, countAll(p.com||[])); const vis = countAll(visibleComments(p).map(c=>({...c,rep:(c.rep||[]).filter(r=>r.at<=now())}))); return p.viral===2 ? Math.max(vis, Math.round(curve(p,(p.fin||0)*.012))) : vis; }
+function commentCount(p){ if(p.by!=='me') return Math.max(p.ncom, countAll(p.com||[])); const vis = countAll(visibleComments(p).map(c=>({...c,rep:(c.rep||[]).filter(r=>r.at<=now())}))); return vis; }
 function countAll(list){ return list.reduce((n,c)=>n+1+(c.rep?c.rep.filter(r=>r.at<=now()).length:0),0); }
 
 // ───────────────────────── posts ─────────────────────────
@@ -1185,11 +1185,14 @@ Return ONLY a JSON array: [{"i":0,"cap":"only if it was WRITE","c":[{"u":"userna
 }
 
 // ───────────────────────── my posts: reactions over time ─────────────────────────
-function rollReach(){ const r = Math.random(); return r < .16 ? 2 : r < .42 ? 1 : 0; }
+function rollReach(){ const n = MINE.length, r = Math.random();
+  // a new account doesn't go viral: no chance on the first 3 posts, then it slowly grows (max 7%)
+  const pv = n < 3 ? 0 : Math.min(.07, .01 + (n-3)*.006); const pb = n === 0 ? .12 : Math.min(.3, .15 + n*.01);
+  return r < pv ? 2 : r < pv+pb ? 1 : 0; }
 async function publish(post, blobs){
   blobs = (blobs||[]).filter(Boolean); if(AI.limits && AI.limits.images) blobs = blobs.slice(0, AI.limits.images.maxCount||5); const imageBlob = AI.images && blobs.length ? blobs : null;
   const fol = followerCount(); const reach = post.viral;
-  post.fin = reach===2 ? randi(20000, 900000) : reach===1 ? randi(300, 3200) : Math.round(fol*rand(.45,.9) + randi(6,30));
+  post.fin = reach===2 ? Math.min(900000, Math.round(randi(2500, 30000) * (1 + fol/400))) : reach===1 ? Math.round(fol*rand(1.4,3) + randi(25,220)) : Math.round(fol*rand(.45,.9) + randi(6,30));
   post.tau = reach===2 ? rand(600,1100) : reach===1 ? rand(240,420) : rand(90,160);
   post.folGain = reach===2 ? Math.round(post.fin*rand(.02,.05)) : reach===1 ? Math.round(post.fin*rand(.02,.04)) : randi(0,3);
   post.com = []; MINE.unshift(post); FEED.unshift(post); savePost(post); saveFeed();
