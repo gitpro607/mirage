@@ -2307,7 +2307,7 @@ async function genSrc(img, mode){
   if(allow && !PhotoGen.out && CFG.key){ const b = await PhotoGen.fetchImg(genPrompt(img)); if(b) return PhotoGen.keep(key, b, img.pid, img.m === 'me' || img.m === 'grp' || !img.m); }
   if(CFG.key){ const it = Pool.pick(img.pid, img.m !== 'thing' && img.m !== 'none'); if(it){ const u = await Pool.src(it); if(u){ img.alt = 'pool|'+it.id; img.poolDesc = it.d; return u; } } }
   const k = PhotoGen.reuse(img.pid); if(k){ img.alt = k; return BLOBURL[idx[k].b]; }
-  const p = PBY[img.pid]; if(p && p.face && img.m !== 'thing' && img.m !== 'none'){ const f = FACE_BY[p.face]; const opts = [p.face].concat((f && f.variants) || []); return `img/p/${opts[(img.s||0) % opts.length]}.jpg`; }
+  { const any = Object.entries(idx).filter(([k, v]) => !k.startsWith('avatar|') && v.pid === img.pid && BLOBURL[v.b]); if(any.length){ const [k2] = any[(img.s||0) % any.length]; img.alt = k2; return BLOBURL[idx[k2].b]; } }
   return Scenes.url(SCENE_KINDS.includes(img.k) ? img.k : pickA(['city','sunset','sky']), img.s || 1, img.x); }
 let avTimer = 0;
 function refreshAvatars(){ clearTimeout(avTimer); avTimer = setTimeout(() => { document.querySelectorAll('img[data-u]').forEach(im => { const u = im.dataset.u; if(!u || !PBYU[u]) return; const src = personOf(u).img; if(src && im.getAttribute('src') !== src) im.src = src; }); }, 800); }
