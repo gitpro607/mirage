@@ -1,6 +1,6 @@
 // mirage-api: free backend for Mirage on Cloudflare Workers (free plan).
 // Photos: provider chain (Cloudflare Flux first, then every provider that has a key), plus a nightly pool.
-// Text: Gemma 4, then free fallbacks (Gemini, Hugging Face, Pollinations, and any provider with a key). News: Google News RSS. Every route needs x-mirage-key (or ?k=).
+// Text: Gemma 4, then free fallbacks (Gemini, Hugging Face, Pollinations, and any provider with a key). News: Google News RSS. Web lookup: Gemma 4 + Google Search. Every route needs x-mirage-key (or ?k=).
 const FAST = '@cf/google/gemma-4-26b-a4b-it';
 const IMG = '@cf/black-forest-labs/flux-1-schnell';
 const LIMIT = 9000;
@@ -87,6 +87,27 @@ async function textFallback(env, messages, maxTok, withImgs){
   await env.KV.put('last:txt', JSON.stringify({at: Date.now(), ok: null, tried: log}), {expirationTtl: 2764800});
   return null;
 }
+// ── web lookup: Gemma 4 with Google Search (Gemini API) finds what's current about something the user mentions
+async function sha(t){ const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t)); return Array.from(new Uint8Array(b)).slice(0, 12).map(function(x){ return x.toString(16).padStart(2, '0'); }).join(''); }
+async function webSearch(env, q){
+  const sys = 'You help AI characters in a social media app stay up to date. Today is ' + day() + '. Read the text. If it mentions something real (music, artists, celebs, games, sports, shows, movies, news, trends, products, events, places), search the web and reply with ONLY 2-5 short factual bullet points about it, the current state of things that a 20-year-old would know. No intro, no plan, no links, no sources. If there is nothing to look up, reply exactly NONE.';
+  const body = JSON.stringify({systemInstruction: {parts: [{text: sys}]}, contents: [{role: 'user', parts: [{text: 'Text: "' + q + '"'}]}], tools: [{google_search: {}}], generationConfig: {temperature: 0.3, maxOutputTokens: 4000}});
+  let lastErr = '';
+  for (const model of ['gemma-4-26b-a4b-it', 'gemma-4-31b-it', 'gemma-4-26b-a4b-it']){
+    try {
+      const ac = new AbortController(); const t = setTimeout(function(){ ac.abort(); }, 40000);
+      const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent', {method: 'POST', signal: ac.signal, headers: {'content-type': 'application/json', 'x-goog-api-key': env.GEMINI_KEY}, body: body});
+      clearTimeout(t);
+      if (!r.ok){ lastErr = model + ':' + r.status; continue; }
+      const j = await r.json(); const c = j.candidates && j.candidates[0];
+      const text = ((c && c.content && c.content.parts) || []).filter(function(p){ return !p.thought && p.text; }).map(function(p){ return p.text; }).join('\n').trim();
+      await env.KV.put('last:web', JSON.stringify({at: Date.now(), ok: model, q: q.slice(0, 80)}), {expirationTtl: 2764800});
+      return /^NONE\b/i.test(text) ? '' : text.slice(0, 1500);
+    } catch (e) { lastErr = model + ':err:' + String(e).slice(0, 60); }
+  }
+  await env.KV.put('last:web', JSON.stringify({at: Date.now(), ok: null, err: lastErr, q: q.slice(0, 80)}), {expirationTtl: 2764800});
+  return undefined;
+}
 async function cfImage(env, ctx, p, steps){
   const cost = steps === 8 ? COST8 : COST4; if ((await used(env)) + cost > LIMIT) return null;
   try { const out = await env.AI.run(IMG, {prompt: p, steps: steps}); await addNow(env, cost); if (out && out.image) return b64(out.image); }
@@ -131,8 +152,8 @@ export default {
       return J({used:Math.round(u), limit:LIMIT, left:Math.max(0, Math.round(LIMIT-u)), resetAt:reset, providers: provs, pool: idx.length, queue: q.length, cost:{normal:COST4, sharp:COST8}, hf: !!env.HF_TOKEN}); }
     if (path === '/news'){
       const c = await env.KV.get('news', 'json'); if (c && Date.now() - c.at < 3600000) return J(c);
-      const parts = await Promise.all([ rss('https://news.google.com/rss?hl=en-US&gl=US&ceid=US:en', 8), rss('https://news.google.com/rss/headlines/section/topic/ENTERTAINMENT?hl=en-US&gl=US&ceid=US:en', 4, 'entertainment'), rss('https://news.google.com/rss?hl=nl&gl=BE&ceid=BE:nl', 3, 'Belgium') ]);
-      const items = [].concat(parts[0], parts[1], parts[2]); const data = {at: Date.now(), items: items};
+      const parts = await Promise.all([ rss('https://news.google.com/rss?hl=en-US&gl=US&ceid=US:en', 8), rss('https://news.google.com/rss/headlines/section/topic/ENTERTAINMENT?hl=en-US&gl=US&ceid=US:en', 4, 'entertainment'), rss('https://news.google.com/rss?hl=nl&gl=BE&ceid=BE:nl', 3, 'Belgium'), rss('https://news.google.com/rss/headlines/section/topic/SPORTS?hl=en-US&gl=US&ceid=US:en', 3, 'sports'), rss('https://news.google.com/rss/headlines/section/topic/TECHNOLOGY?hl=en-US&gl=US&ceid=US:en', 3, 'tech') ]);
+      const items = [].concat(parts[0], parts[1], parts[2], parts[3], parts[4]); const data = {at: Date.now(), items: items};
       if (items.length) ctx.waitUntil(env.KV.put('news', JSON.stringify(data), {expirationTtl: 7200}));
       return J(data);
     }
@@ -150,6 +171,15 @@ export default {
     if (path === '/pool'){ const since = parseInt(url.searchParams.get('since') || '0', 10); const idx = await poolIndex(env); return J({items: idx.filter(function(x){ return x.at > since; }).slice(-800)}); }
     if (path === '/pool/img'){ const id = url.searchParams.get('id') || ''; const v = await env.KV.get('pool:img:'+id, 'arrayBuffer'); if (!v) return J({error:'not found'}, 404);
       return new Response(v, {headers: Object.assign({'content-type':'image/jpeg','cache-control':'private, max-age=31536000'}, CORS)}); }
+    if (path === '/search' && req.method === 'POST'){
+      let b; try { b = await req.json(); } catch(e) { return J({error:'bad json'}, 400); }
+      const q = String((b && b.q) || '').slice(0, 600).trim(); if (!q || !env.GEMINI_KEY) return J({facts: null});
+      const ck = 'web:' + (await sha(q.toLowerCase())); const hit = await env.KV.get(ck);
+      if (hit !== null) return J({facts: hit || null, cached: true});
+      const facts = await webSearch(env, q);
+      if (facts !== undefined) ctx.waitUntil(env.KV.put(ck, facts || '', {expirationTtl: 21600}));
+      return J({facts: facts || null});
+    }
     if (path === '/llm' && req.method === 'POST'){
       let b; try { b = await req.json(); } catch(e) { return J({error:'bad json'}, 400); }
       if (!b || !Array.isArray(b.messages) || !b.messages.length) return J({error:'no messages'}, 400);

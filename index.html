@@ -1196,6 +1196,7 @@ async function publish(post, blobs){
   post.tau = reach===2 ? rand(600,1100) : reach===1 ? rand(240,420) : rand(90,160);
   post.folGain = reach===2 ? Math.round(post.fin*rand(.02,.05)) : reach===1 ? Math.round(post.fin*rand(.02,.04)) : randi(0,3);
   post.com = []; MINE.unshift(post); FEED.unshift(post); savePost(post); saveFeed();
+  const web = (AI.ok && post.cap && typeof webFacts==='function') ? await webFacts(post.cap) : '';
   // milestones
   if(reach){ for(const m of [1000,10000,100000,1000000]){ if(post.fin > m*1.05){ const t = -post.tau*Math.log(1-m/post.fin); addEvent({type:'milestone', at: post.at+Math.round(t*1000), postId:post.id, n:m}); } } }
   const nCom = reach===2 ? randi(18,22) : reach===1 ? randi(12,15) : randi(7,11);
@@ -1207,7 +1208,7 @@ async function publish(post, blobs){
     const prompt = `Simulate how people react on Mirage (an Instagram-like app where everyone except the user is an AI persona) to a NEW post by the human user ${PR.me()}. They have ${fmtN(fol)} followers. Their interests: ${(S.me.interests||[]).join(', ')||'unknown'}.
 PHOTO: ${imageBlob ? `the attached image${blobs.length>1?'s':''} (${post.mediaNote||'a photo'}). Look carefully and react to concrete details you actually see (people, outfit, place, objects, mood), the way people would, without describing it.` : photoDesc(post)}
 CAPTION: "${post.cap||''}"
-REACH: ${reach===2 ? 'this post is going VIRAL; most comments are random strangers with realistic invented usernames (style: dhaze, pyjamas.ys, lunardreams, bryonyinlayers), some cast members.' : reach===1 ? 'doing well beyond their followers; mix of strangers (realistic invented usernames like dhaze, pyjamas.ys, lunardreams) and cast.' : 'normal; mostly cast members plus a few strangers with realistic invented usernames.'}
+${web ? web+'\n' : ''}REACH: ${reach===2 ? 'this post is going VIRAL; most comments are random strangers with realistic invented usernames (style: dhaze, pyjamas.ys, lunardreams, bryonyinlayers), some cast members.' : reach===1 ? 'doing well beyond their followers; mix of strangers (realistic invented usernames like dhaze, pyjamas.ys, lunardreams) and cast.' : 'normal; mostly cast members plus a few strangers with realistic invented usernames.'}
 CAST (they know each other; keep beefs, crushes and typing styles consistent):
 ${PR.cast(cast)}
 LANGUAGE: ${PR.lang()}
@@ -1272,7 +1273,9 @@ function chatTurns(pid, extra){
     if(cur && cur.role===role) cur.content += '\n'+content; else { cur = {role, content}; turns.push(cur); } }
   return turns; }
 async function personaReply(pid, images){
-  const turns = chatTurns(pid); if(turns[turns.length-1].role!=='user') turns.push({role:'user', content:'(they are waiting for you to say something)'});
+  const vm = visibleMsgs(pid); const tail = []; for(let i=vm.length-1; i>=0 && vm[i].from==='me'; i--) if(vm[i].t) tail.unshift(vm[i].t);
+  const web = (AI.ok && tail.length && typeof webFacts==='function') ? await webFacts(tail.join(' ')) : '';
+  const turns = chatTurns(pid, web || undefined); if(turns[turns.length-1].role!=='user') turns.push({role:'user', content:'(they are waiting for you to say something)'});
   if(images && images.length && AI.images) turns[turns.length-1].content += '\n(The photo they just sent is attached. Look at it and react to what you actually see.)';
   let lines, vibe = 0;
   if(AI.ok){ try{ const t = await AI.text(turns, images && images.length && AI.images ? {images} : {}); ({lines, vibe} = splitReply(t)); }catch(e){ lines = null; } }
@@ -2199,11 +2202,20 @@ AI.text = async function(input, opts={}){
 AI.json = async function(input, opts={}){ const t = await this.text(input, Object.assign({}, opts, {onText:undefined})); const v = extractJSON(t); if(v === undefined) throw {code:'invalid_json', text:t}; return v; };
 
 // ── Web access: today's headlines go into the prompts
-const News = { items:[], at:0, async load(){ if(!CFG.key || now()-this.at < 3600000) return; this.at = now(); try{ const r = await fetch(API + '/news', {headers:{'x-mirage-key':CFG.key}}); if(r.ok){ const j = await r.json(); this.items = (j.items||[]).filter(Boolean).slice(0, 15); } }catch(e){} } };
+const News = { items:[], at:0, async load(){ if(!CFG.key || now()-this.at < 3600000) return; this.at = now(); try{ const r = await fetch(API + '/news', {headers:{'x-mirage-key':CFG.key}}); if(r.ok){ const j = await r.json(); this.items = (j.items||[]).filter(Boolean).slice(0, 24); } }catch(e){} } };
+// ── Web lookup: when the user mentions something real, the AIs look it up first (Gemma 4 + Google Search on the Worker)
+const WEB_WORDS = /\b(new|newest|latest|news|album|song|single|track|tour|concert|festival|game|match|won|lose|lost|score|goal|movie|film|series|show|season|episode|trailer|release|released|drop|dropped|update|patch|trend|trending|tiktok|viral|celeb|rapper|singer|artist|player|team|club|league|election|president|war|iphone|samsung|ps5|xbox|switch|gta|fortnite|minecraft|f1|nba|nfl|ufc|premier league|champions league|netflix|spotify|apple|google|ai|chatgpt|price|crypto|bitcoin|stock)\b/i;
+const Web = { cache:{},
+  needs(t){ t = String(t||'').trim(); if(t.split(/\s+/).length < 3) return false; return WEB_WORDS.test(t) || /\s[A-Z][a-zA-Z]{2,}/.test(t) || /\d/.test(t); },
+  async facts(t){ t = String(t||'').trim().slice(0, 600); if(!CFG.key || !this.needs(t)) return ''; if(this.cache[t] !== undefined) return this.cache[t];
+    try{ const ac = new AbortController(); const tm = setTimeout(() => ac.abort(), 50000);
+      const r = await fetch(API + '/search', {method:'POST', headers:{'content-type':'application/json','x-mirage-key':CFG.key}, body: JSON.stringify({q:t}), signal: ac.signal}); clearTimeout(tm);
+      const j = r.ok ? await r.json() : {}; return this.cache[t] = j.facts ? String(j.facts).slice(0, 1500) : ''; }catch(e){ return ''; } } };
+function webFacts(t){ return Web.facts(t).then(f => f ? `WHAT'S REAL RIGHT NOW (just looked up on the web about what they mentioned; use it so you sound up to date, in your own voice and personality, like a friend who knows, never like a news report or a search result; only the parts that fit):\n${f}` : ''); }
 const BASE_STYLE = PR.STYLE;
-Object.defineProperty(PR, 'STYLE', {get(){ return BASE_STYLE + (News.items.length ? `\nTODAY'S REAL NEWS (at most one comment may reference one, only if it fits naturally):\n${News.items.slice(0,8).map(t=>'- '+t).join('\n')}` : ''); }, configurable:true});
+Object.defineProperty(PR, 'STYLE', {get(){ return BASE_STYLE + (News.items.length ? `\nTODAY'S REAL NEWS (at most one comment may reference one, only if it fits naturally):\n${News.items.map(t=>'- '+t).join('\n')}` : ''); }, configurable:true});
 const _chatPrompt = chatPrompt;
-chatPrompt = function(pid, extra){ const n = News.items.length ? `TODAY'S REAL NEWS (bring one up only if it fits your personality, never force it):\n${News.items.slice(0,6).map(t=>'- '+t).join('\n')}` : ''; return _chatPrompt(pid, [extra||'', n].filter(Boolean).join('\n')); };
+chatPrompt = function(pid, extra){ const n = News.items.length ? `TODAY'S REAL NEWS (bring one up only if it fits your personality, never force it):\n${News.items.slice(0,14).map(t=>'- '+t).join('\n')}` : ''; return _chatPrompt(pid, [extra||'', n].filter(Boolean).join('\n')); };
 
 // ── Hyperrealistic photos of each persona (Flux on the Worker)
 const AP = {
