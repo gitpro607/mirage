@@ -2274,7 +2274,14 @@ personOf = function(u){ const r = _personOf(u); if(r && r.p && !(S && S.pav && S
 // ── Start-up hooks
 const _startApp = startApp;
 startApp = function(){ _startApp(); News.load(); setInterval(() => News.load(), 3600000); setTimeout(() => PhotoGen.ensureAvatars(), 6000);
-  if(!CFG.key) setTimeout(() => UI.pill('Add your app key in Settings to turn on the AI people and photos.'), 1500); };
+  if(!CFG.key) setTimeout(askKey, 900); };
+function askKey(){
+  UI.sheet((sh, close) => {
+    const inp = h('input',{type:'text',id:'first-key',placeholder:'Paste your app key',autocomplete:'off',autocapitalize:'off',spellcheck:'false',style:{width:'100%',border:'1.5px solid var(--line)',borderRadius:'12px',padding:'13px 14px',fontSize:'16px',background:'var(--surface)'}});
+    const ok = h('button',{class:'btn primary big',onclick:()=>{ const k = inp.value.trim(); if(!k){ inp.focus(); return; } CFG.key = k; AI.off = false; AI.toldKey = false; PhotoGen.out = false; News.at = 0; News.load(); close(); UI.pill('Key saved. The AI people are waking up…'); setTimeout(() => PhotoGen.ensureAvatars(), 2000); }},'Save key');
+    sh.append(h('h2',null,'Turn on the AI'), h('div',{class:'confirm'}, h('p',null,'Paste the app key you got (the code after #k= in your link). You only need to do this once.'), inp, ok, h('button',{class:'btn big',onclick:close},'Later')));
+    setTimeout(() => inp.focus(), 150);
+  }); }
 
 // ── Settings for the free version
 openSettings = function(){

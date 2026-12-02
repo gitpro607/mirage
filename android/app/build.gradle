@@ -1,0 +1,16 @@
+plugins { id 'com.android.application' }
+android {
+    namespace 'com.gitpro607.mirage'
+    compileSdk 34
+    defaultConfig {
+        applicationId 'com.gitpro607.mirage'
+        minSdk 24
+        targetSdk 34
+        versionCode Integer.parseInt(System.getenv('GITHUB_RUN_NUMBER') ?: '1')
+        versionName '1.0.' + (System.getenv('GITHUB_RUN_NUMBER') ?: '1')
+    }
+    // Personal sideload app: a fixed key so new versions install over the old one.
+    signingConfigs { mirage { storeFile file('mirage.keystore'); storePassword 'mirageapp'; keyAlias 'mirage'; keyPassword 'mirageapp' } }
+    buildTypes { release { signingConfig signingConfigs.mirage; minifyEnabled false } }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+}
