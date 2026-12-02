@@ -2272,7 +2272,7 @@ const PhotoGen = {
   fetchImg(prompt){ return new Promise(res => { this.q.push({prompt, res}); this.pump(); }); },
   pump(){ while(this.active < 2 && this.q.length){ const j = this.q.shift(); this.active++; this.one(j.prompt).then(b => { this.active--; j.res(b); this.pump(); }); } },
   async one(prompt){ if(this.out || !CFG.key) return null;
-    try{ const st = (S && S.settings && S.settings.photoQ === 'normal') ? 4 : 8; const r = await fetch(API + '/img?st=' + st + '&p=' + encodeURIComponent(prompt), {headers:{'x-mirage-key':CFG.key}});
+    try{ const st = (S && S.settings && S.settings.photoQ === 'sharp') ? 8 : 4; const r = await fetch(API + '/img?st=' + st + '&p=' + encodeURIComponent(prompt), {headers:{'x-mirage-key':CFG.key}});
       if(r.status === 429){ AI.fail({code:'rate_limited'}); return null; } if(r.status === 401){ AI.fail({code:'not_granted'}); this.out = true; return null; } if(!r.ok) return null;
       const b = await r.blob(); return b.size > 2000 ? b : null; }catch(e){ return null; } },
   async keep(key, blob, pid, people){ if(people) blob = await phoneLook(blob, key); const r = await ImgStore.save(blob); this.idx()[key] = {b:r.b, pid, at:now()}; this.saveIdx(); return BLOBURL[r.b]; },
@@ -2292,6 +2292,7 @@ async function genSrc(img, mode){
   const allow = mode !== 'grid' || PhotoGen.gridLeft-- > 0;
   if(allow && !PhotoGen.out && CFG.key){ const b = await PhotoGen.fetchImg(genPrompt(img)); if(b) return PhotoGen.keep(key, b, img.pid, img.m === 'me' || img.m === 'grp' || !img.m); }
   const k = PhotoGen.reuse(img.pid); if(k){ img.alt = k; return BLOBURL[idx[k].b]; }
+  const p = PBY[img.pid]; if(p && p.face && img.m !== 'thing' && img.m !== 'none'){ const f = FACE_BY[p.face]; const opts = [p.face].concat((f && f.variants) || []); return `img/p/${opts[(img.s||0) % opts.length]}.jpg`; }
   return Scenes.url(SCENE_KINDS.includes(img.k) ? img.k : pickA(['city','sunset','sky']), img.s || 1, img.x); }
 let avTimer = 0;
 function refreshAvatars(){ clearTimeout(avTimer); avTimer = setTimeout(() => { document.querySelectorAll('img[data-u]').forEach(im => { const u = im.dataset.u; if(!u || !PBYU[u]) return; const src = personOf(u).img; if(src && im.getAttribute('src') !== src) im.src = src; }); }, 800); }
@@ -2349,10 +2350,10 @@ openSettings = function(){
       const keyIn = h('input',{type:'password',id:'set-key',value:CFG.key,placeholder:'Paste your app key',autocomplete:'off',style:{flex:1,minWidth:0,border:'1.5px solid var(--line)',borderRadius:'10px',padding:'9px 11px',background:'var(--surface)'}});
       const saveKey = h('button',{class:'btn sm blue',onclick:()=>{ CFG.key = keyIn.value.trim(); AI.off = !CFG.key; AI.toldKey = false; PhotoGen.out = false; News.at = 0; News.load(); UI.pill(CFG.key ? 'Key saved' : 'Key removed'); load(); render(); }},'Save');
       sc.append(h('div',{class:'grouphd'},'AI people & photos'),
-        h('div',{class:'settingsrow'}, h('div',{style:{flex:1,minWidth:0}}, h('div',null,'Free AI left today'), h('div',{class:'small'}, usage ? `${pct}% left · about ${Math.floor(usage.left/(S.settings.photoQ==='normal'?58:96))} photos · resets at 1:00` : (CFG.key ? 'Checking…' : 'No key yet')), usage ? h('div',{class:'vibe',style:{marginTop:'8px',padding:'0',background:'none'}}, h('div',{class:'bar'},h('i',{style:{width:pct+'%'}}))) : null)),
+        h('div',{class:'settingsrow'}, h('div',{style:{flex:1,minWidth:0}}, h('div',null,'Free AI left today'), h('div',{class:'small'}, usage ? `${pct}% left · about ${Math.floor(usage.left/(S.settings.photoQ==='sharp'?175:110))} photos · resets at 1:00` : (CFG.key ? 'Checking…' : 'No key yet')), usage ? h('div',{class:'vibe',style:{marginTop:'8px',padding:'0',background:'none'}}, h('div',{class:'bar'},h('i',{style:{width:pct+'%'}}))) : null)),
         h('div',{class:'settingsrow'}, h('div',null,h('div',null,'Speed'),h('div',{class:'small'},'Smart thinks first: a bit better, slower, uses more of the daily budget.')), seg([['quick','Fast'],['default','Smart']], AI.tier(), v=>{ S.settings.tier=v; saveS(); })),
         h('div',{class:'settingsrow'}, h('div',null,h('div',null,'Backup photos'),h('div',{class:'small'}, !usage ? '…' : usage.hf === true ? 'Hugging Face is on: when today\'s photos run out, it makes extra ones (a few dozen a month).' : usage.hf === 'out' ? 'Hugging Face credits are used up this month.' : 'Off. No backup provider connected.'))),
-        h('div',{class:'settingsrow'}, h('div',null,h('div',null,'Photo quality'),h('div',{class:'small'},'Sharp: more detail, about 90 photos a day. Normal: about 150.')), seg([['sharp','Sharp'],['normal','Normal']], S.settings.photoQ==='normal'?'normal':'sharp', v=>{ S.settings.photoQ=v; saveS(); })),
+        h('div',{class:'settingsrow'}, h('div',null,h('div',null,'Photo quality'),h('div',{class:'small'},'Normal: about 80 photos a day. Sharp: more detail, about 50.')), seg([['normal','Normal'],['sharp','Sharp']], S.settings.photoQ==='sharp'?'sharp':'normal', v=>{ S.settings.photoQ=v; saveS(); })),
         h('div',{class:'settingsrow'}, h('div',null,h('div',null,'AI photos on this phone'),h('div',{class:'small'}, `${PhotoGen.count()} made so far. When the daily budget runs out, these come back (never the same one within 50 minutes).`))),
         h('div',{class:'settingsrow',style:{flexDirection:'column',alignItems:'stretch'}}, h('div',null,'App key'), h('div',{style:{display:'flex',gap:'8px',marginTop:'6px'}}, keyIn, saveKey), h('div',{class:'small',style:{marginTop:'6px'}},'This key unlocks your free AI server so nobody else can use up your daily budget. Don\'t share it.')));
       sc.append(h('div',{class:'grouphd'},'Photos'), h('button',{class:'settingsrow',style:{width:'100%',textAlign:'left'},onclick:openLibrary}, h('div',null,h('div',null,'Photo library'),h('div',{class:'small'}, LIB.length ? `${LIB.length} of your own photo${LIB.length>1?'s':''} in the feed` : 'Add your own photos to the feed')), icon('chevR')));
