@@ -1,6 +1,6 @@
 // mirage-api: free backend for Mirage on Cloudflare Workers (free plan).
 // Photos: provider chain (Cloudflare Flux first, then every provider that has a key), plus a nightly pool.
-// Text: Gemma 4. News: Google News RSS. Every route needs x-mirage-key (or ?k=).
+// Text: Gemma 4, then free fallbacks (Hugging Face, Pollinations, and any provider with a key). News: Google News RSS. Every route needs x-mirage-key (or ?k=).
 const FAST = '@cf/google/gemma-4-26b-a4b-it';
 const IMG = '@cf/black-forest-labs/flux-1-schnell';
 const LIMIT = 9000;
@@ -52,6 +52,41 @@ const PROVIDERS = [
     const r = await fetch('https://api.studio.nebius.com/v1/images/generations', {method:'POST', headers:{'Authorization':'Bearer '+env.NEBIUS_KEY,'content-type':'application/json'}, body: JSON.stringify({model:'black-forest-labs/flux-schnell', prompt: p, width: 768, height: 960, num_inference_steps: 4, response_format:'b64_json'})});
     if (r.ok){ const bin = await bytesFromJson(await r.json()); if (bin) return {bin: bin}; } return {status: r.status, body: await r.text().catch(function(){ return ''; })}; }},
 ];
+// ── text fallbacks: when Cloudflare's daily AI is used up, other free AIs write the comments and DMs
+const OAI = [
+  {id:'hf', key:'HF_TOKEN', url:'https://router.huggingface.co/v1/chat/completions', models:['meta-llama/Llama-3.3-70B-Instruct','google/gemma-3-27b-it','Qwen/Qwen2.5-72B-Instruct','meta-llama/Llama-3.1-8B-Instruct']},
+  {id:'groq', key:'GROQ_KEY', url:'https://api.groq.com/openai/v1/chat/completions', models:['llama-3.3-70b-versatile','llama-3.1-8b-instant']},
+  {id:'cerebras', key:'CEREBRAS_KEY', url:'https://api.cerebras.ai/v1/chat/completions', models:['llama-3.3-70b','llama3.1-8b']},
+  {id:'gemini', key:'GEMINI_KEY', url:'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', models:['gemini-2.5-flash','gemini-2.0-flash']},
+  {id:'openrouter', key:'OPENROUTER_KEY', url:'https://openrouter.ai/api/v1/chat/completions', models:['meta-llama/llama-3.3-70b-instruct:free','google/gemma-3-27b-it:free']},
+  {id:'mistral', key:'MISTRAL_KEY', url:'https://api.mistral.ai/v1/chat/completions', models:['mistral-small-latest']},
+  {id:'together', key:'TOGETHER_KEY', url:'https://api.together.xyz/v1/chat/completions', models:['meta-llama/Llama-3.3-70B-Instruct-Turbo-Free']},
+  {id:'pollinations', key:'POLLI_KEY', url:'https://gen.pollinations.ai/v1/chat/completions', models:['openai']},
+  {id:'pollinations-free', key:null, url:'https://text.pollinations.ai/openai', models:['openai']},
+];
+async function textFallback(env, messages, maxTok){
+  const log = [];
+  for (const pv of OAI){
+    if (pv.key && !env[pv.key]) continue;
+    if (await env.KV.get('tout:'+pv.id+':'+day())) continue;
+    for (const model of pv.models){
+      try {
+        const H = {'content-type':'application/json'}; if (pv.key) H.Authorization = 'Bearer ' + env[pv.key];
+        const ac = new AbortController(); const t = setTimeout(function(){ ac.abort(); }, 25000);
+        const r = await fetch(pv.url, {method:'POST', headers:H, signal: ac.signal, body: JSON.stringify({model: model, messages: messages, max_tokens: maxTok, temperature: 0.9})});
+        clearTimeout(t);
+        const body = await r.text();
+        if (r.ok){ let text = ''; try { const j = JSON.parse(body); const m = j.choices && j.choices[0] && j.choices[0].message; text = (m && m.content) || ''; } catch(e){ text = body; }
+          text = String(text).replace(/<think>[\s\S]*?<\/think>/g, '').trim();
+          if (text){ await env.KV.put('last:txt', JSON.stringify({at: Date.now(), ok: pv.id + '/' + model, tried: log}), {expirationTtl: 2764800}); return {text: text, prov: pv.id}; } }
+        log.push(pv.id + '/' + model + ':' + r.status + ':' + body.slice(0, 80));
+        if (r.status === 401 || r.status === 402 || r.status === 403){ if (r.status === 402) await env.KV.put('tout:'+pv.id+':'+day(), '1', {expirationTtl: 172800}); break; }
+      } catch (e) { log.push(pv.id + '/' + model + ':err:' + String(e).slice(0, 60)); }
+    }
+  }
+  await env.KV.put('last:txt', JSON.stringify({at: Date.now(), ok: null, tried: log}), {expirationTtl: 2764800});
+  return null;
+}
 async function cfImage(env, ctx, p, steps){
   const cost = steps === 8 ? COST8 : COST4; if ((await used(env)) + cost > LIMIT) return null;
   try { const out = await env.AI.run(IMG, {prompt: p, steps: steps}); await addNow(env, cost); if (out && out.image) return b64(out.image); }
@@ -122,18 +157,19 @@ export default {
       const messages = b.messages.slice(-40).map(function(m){ return {role: m.role === 'assistant' ? 'assistant' : (m.role === 'system' ? 'system' : 'user'), content: String(m.content || '').slice(0, 24000)}; });
       const imgs = Array.isArray(b.images) ? b.images.filter(function(x){ return typeof x === 'string' && x.indexOf('data:image/') === 0 && x.length < 3000000; }).slice(0, 4) : [];
       const est = (smart ? 40 : 14) + imgs.length * 6;
-      if (await env.KV.get('cf-out:'+day())) return J({limit:true}, 429);
       const params = {max_tokens: smart ? 3000 : Math.min(1500, b.max_tokens || 1100), temperature: 0.9};
       if (smart) params.reasoning_effort = 'low'; else params.chat_template_kwargs = {enable_thinking: false};
       const withImgs = function(ms){ if (!imgs.length) return ms; const c = ms.slice(); const last = c[c.length-1]; c[c.length-1] = {role: last.role, content: [{type:'text', text: last.content}].concat(imgs.map(function(u){ return {type:'image_url', image_url:{url:u}}; }))}; return c; };
       const run = function(ms, stream){ return env.AI.run(FAST, Object.assign({}, params, {messages: ms, stream: !!stream})); };
+      const fallback = async function(){ const r = await textFallback(env, messages, smart ? 2000 : Math.min(1500, b.max_tokens || 1100)); return r ? J({text: r.text, via: r.prov}) : J({limit:true}, 429); };
+      if (b.fb === 1 || await env.KV.get('cf-out:'+day())) return fallback();
       try {
         if (b.stream){ let s; try { s = await run(withImgs(messages), true); } catch(e){ if (!imgs.length) throw e; s = await run(messages, true); } add(env, ctx, est); return new Response(s, {headers: Object.assign({'content-type':'text/event-stream','cache-control':'no-cache'}, CORS)}); }
         let out; try { out = await run(withImgs(messages), false); } catch(e){ if (!imgs.length) throw e; out = await run(messages, false); }
         const n = out && out.usage && out.usage.neurons; add(env, ctx, n || est);
         const msg = out && out.choices && out.choices[0] && out.choices[0].message; const text = (msg && msg.content) || (out && out.response) || '';
         return J({text: text, neurons: n || null});
-      } catch (e) { const m = String((e && e.message) || e); const lim = isQuota(m); if (lim) ctx.waitUntil(env.KV.put('cf-out:'+day(), '1', {expirationTtl:172800})); return J({error: m.slice(0,240), limit: lim}, lim ? 429 : 502); }
+      } catch (e) { const m = String((e && e.message) || e); if (isQuota(m)) ctx.waitUntil(env.KV.put('cf-out:'+day(), '1', {expirationTtl:172800})); return fallback(); }
     }
     return J({error:'not found'}, 404);
   }
