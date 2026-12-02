@@ -2228,12 +2228,32 @@ const KIND_SCENE = {
 };
 function seeded(seed){ let a = seed >>> 0; return () => { a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 function genKey(img){ return `${img.pid}|${img.k}|${img.x||''}|${img.s}`; }
+const THINGS = {
+  car:['the steering wheel and dashboard of a black sports car at night, city lights through the windshield','a matte black car parked alone in an empty parking garage','an iced coffee in the cup holder of a car, sunglasses on the dashboard'],
+  gym:['dumbbells on a gym floor next to a water bottle and a towel','a protein shake on a gym bench, gym mirror behind','a sweaty gym floor with chalk and a lifting belt'],
+  food:['a plate of pasta and a glass of red wine on a restaurant table, candle light','a flat white with latte art on a small café table','late night fast food eaten in a parked car','a sunny brunch table with eggs, avocado toast and orange juice','a box of pizza on a messy coffee table during a movie night'],
+  fashion:['an outfit laid out on a bed: jacket, jeans and sneakers','a mirror selfie where the phone covers the face, streetwear outfit, messy bedroom behind','a new pair of sneakers in an open shoe box','shopping bags on a hotel bed'],
+  travel:['the view from an airplane window over clouds at sunset','a hotel balcony view over the sea','bare feet in the sand at the beach with the waves coming in','a passport and boarding pass on an airport table'],
+  night:['a blurry party photo with harsh flash, friends dancing, faces turned away','the view of a concert stage from deep in the crowd, phones in the air','drinks and a neon sign on a crowded bar counter','the back seat of an uber at 3am, city lights streaking past'],
+  cozy:['plants on a windowsill in soft morning light','a messy desk with a laptop and a coffee at night','a cat sleeping on an unmade bed','books and a candle on a nightstand','a rainy window with a cup of tea in front of it'],
+  music:['hands on a dj mixer in a dark club with red light','vinyl records spread out on a wooden floor','a studio microphone and headphones under warm light'],
+  nature:['a mountain lake at sunrise with mist on the water','a snowy forest trail','a hiking boot on a rocky summit with a view of the valley'],
+  horse:['a brown horse in a stable looking at the camera','riding boots and a saddle on a fence','a horse grazing in a meadow at sunset'],
+  tech:['a laptop with code on the screen and an energy drink at night','a startup office at night, empty desks and city lights'],
+  beauty:['makeup products spread out on a vanity with a ring light','a close-up of a glam eyeshadow palette and brushes'],
+};
+const PCAT = {jaxon:['car','gym','night'],wes:['fashion','travel','car'],cam:['food','night'],kenji:['night','cozy'],yanis:['night','food'],jitse:['cozy','music','food'],marco:['food','travel','fashion'],theo:['nature','cozy'],dre:['gym','food'],lucas:['music','night'],ravi:['tech','food'],noah:['travel','nature'],zara:['fashion','travel','food'],lotte:['cozy','food'],mila:['travel','nature'],ava:['fashion','food'],nina:['night','music'],sophie:['cozy','nature','food'],imani:['music','fashion'],hana:['food','cozy','fashion'],elif:['beauty','fashion'],chloe:['nature','travel'],maya:['food','night','cozy'],emma:['horse','cozy','nature']};
+function friendsOf(pid){ const p = PBY[pid]; const out = new Set(); (p.v.match(/@[a-z0-9._]+/g)||[]).forEach(m=>{ const q = PBYU[m.slice(1)]; if(q && q.id!==pid) out.add(q.id); }); PERSONAS.forEach(q=>{ if(q.id!==pid && q.v.includes('@'+p.u)) out.add(q.id); }); return [...out]; }
+const REAL = 'Unedited iPhone photo, candid and not posed like a model, natural light, visible skin texture and natural imperfections, slightly messy real-life background, authentic Instagram post, photorealistic';
 function genPrompt(img){
   const r = seeded(img.s||1), pick = a => a[Math.floor(r()*a.length)];
   const scenes = (typeof PSCENE !== 'undefined' && PSCENE[img.pid]) || ['in the city'];
-  const scene = img.k === 'neon' ? `standing in front of a glowing neon sign that says "${img.x||'open late'}" at night` : (KIND_SCENE[img.k] || pick(scenes));
-  const shot = img.k === 'selfie' || img.k === 'lib' ? pick(['selfie','mirror selfie','candid photo taken by a friend','close-up selfie','candid photo']) : pick(['candid photo','photo taken by a friend','candid photo','selfie']);
-  return `${shot} of ${AP[img.pid] || 'a young adult'}, ${scene}. Shot on an iPhone, natural light, realistic skin texture, slight grain, authentic Instagram photo, photorealistic`; }
+  if(img.m === 'thing') return `Photo of ${img.th || pick(THINGS[pick(PCAT[img.pid]||['cozy'])])}, no faces visible. ${REAL}`;
+  const scene = img.k === 'neon' ? `in front of a glowing neon sign that says "${img.x||'open late'}" at night` : (KIND_SCENE[img.k] || pick(scenes));
+  if(img.m === 'none') return `Photo ${img.k === 'flower' ? 'of a bouquet of fresh flowers at a flower market' : scene}, no people. ${REAL}`;
+  if(img.m === 'grp'){ const fr = [].concat(img.w||[]).map(id=>AP[id]).filter(Boolean); return `Candid photo of friends hanging out together: ${[AP[img.pid]].concat(fr).join(', and ')}, ${scene}, laughing, one of them half turned away. ${REAL}`; }
+  const shot = img.k === 'selfie' || img.k === 'lib' ? pick(['selfie','mirror selfie','candid photo taken by a friend','full-body photo taken by a friend','candid photo']) : pick(['candid photo taken by a friend','full-body photo taken by a friend','candid photo','selfie']);
+  return `${shot} of ${AP[img.pid] || 'a young adult'}, ${scene}. ${REAL}`; }
 const PhotoGen = {
   out:false, active:0, q:[], gridLeft:10,
   idx(){ let d = Store.get('gen'); if(!d){ d = {items:{}}; Store.mem.gen = d; } return d.items; },
@@ -2241,7 +2261,7 @@ const PhotoGen = {
   fetchImg(prompt){ return new Promise(res => { this.q.push({prompt, res}); this.pump(); }); },
   pump(){ while(this.active < 2 && this.q.length){ const j = this.q.shift(); this.active++; this.one(j.prompt).then(b => { this.active--; j.res(b); this.pump(); }); } },
   async one(prompt){ if(this.out || !CFG.key) return null;
-    try{ const r = await fetch(API + '/img?p=' + encodeURIComponent(prompt), {headers:{'x-mirage-key':CFG.key}});
+    try{ const st = (S && S.settings && S.settings.photoQ === 'normal') ? 4 : 8; const r = await fetch(API + '/img?st=' + st + '&p=' + encodeURIComponent(prompt), {headers:{'x-mirage-key':CFG.key}});
       if(r.status === 429){ AI.fail({code:'rate_limited'}); return null; } if(r.status === 401){ AI.fail({code:'not_granted'}); this.out = true; return null; } if(!r.ok) return null;
       const b = await r.blob(); return b.size > 2000 ? b : null; }catch(e){ return null; } },
   async keep(key, blob, pid){ const r = await ImgStore.save(blob); this.idx()[key] = {b:r.b, pid, at:now()}; this.saveIdx(); return BLOBURL[r.b]; },
@@ -2270,7 +2290,24 @@ thumbImg = function(post){ const d = h('div',{style:{width:'100%',height:'100%'}
 imgFor = function(p, kind){
   const mine = LIB.filter(l => l.pid === p.id);
   if(mine.length && (kind === 'lib' || Math.random() < .25)) return {t:'lib', a:pickA(mine).aid};
-  return {t:'gen', pid:p.id, k:kind === 'lib' ? 'selfie' : kind, s:randi(1, 1e9), x: kind === 'neon' ? pickA(p.nw || ['open late']) : undefined}; };
+  const k = kind === 'lib' ? 'selfie' : kind; const r = Math.random(); const base = {t:'gen', pid:p.id, k, s:randi(1, 1e9), x: k === 'neon' ? pickA(p.nw || ['open late']) : undefined};
+  if(k === 'selfie') { if(r < .2){ const fr = friendsOf(p.id); return {...base, m:'grp', w: fr.length ? [pickA(fr)] : [pickA(PERSONAS.filter(q=>q.id!==p.id)).id]}; } return {...base, m:'me'}; }
+  if(r < .45) return {...base, m:'me'};
+  if(r < .6){ const fr = friendsOf(p.id); const w = fr.length ? shuffle(fr.slice()).slice(0, Math.random()<.3?2:1) : [pickA(PERSONAS.filter(q=>q.id!==p.id)).id]; return {...base, m:'grp', w}; }
+  if(r < .8) return {...base, m:'none'};
+  return {...base, m:'thing', th: pickA(THINGS[pickA(PCAT[p.id]||['cozy'])])}; };
+const _nextPosts = nextPosts;
+nextPosts = function(n, startAt){ const res = _nextPosts(n, startAt); res.forEach(post => {
+    if(post.capPending && post.img && post.img.t === 'gen' && Math.random() < .5){ post.img = {...post.img, m:'thing', th: pickA(THINGS[pickA(PCAT[post.by]||['cozy'])])}; }
+    if(post.img && post.img.m === 'grp' && post.cap && !post.cap.includes('@')) post.cap += ' w/ ' + [].concat(post.img.w).map(id=>'@'+PBY[id].u).join(' ');
+  }); return res; };
+const _photoDesc = photoDesc;
+photoDesc = function(post){ const i = post.img || {}; if(i.t !== 'gen') return _photoDesc(post); const p = PBY[i.pid]; const nm = p ? p.name.split(' ')[0] : 'them';
+  if(i.m === 'thing') return `photo of ${i.th} (no faces)`;
+  const scene = i.k === 'neon' ? `in front of a neon sign that says "${i.x}"` : (KIND_SCENE[i.k] || 'a candid moment');
+  if(i.m === 'none') return `photo ${scene}, no people in it`;
+  if(i.m === 'grp') return `candid photo of ${nm} hanging out with ${[].concat(i.w).map(id=>'@'+PBY[id].u).join(' and ')}, ${scene}`;
+  return `photo of ${nm} ${scene}`; };
 const _storyFrames = storyFrames;
 storyFrames = function(pid){ const fr = _storyFrames(pid); fr.forEach(f => { if(f.img && f.img.t === 'gen') f.img.story = true; }); return fr; };
 const _personOf = personOf;
@@ -2301,8 +2338,9 @@ openSettings = function(){
       const keyIn = h('input',{type:'password',id:'set-key',value:CFG.key,placeholder:'Paste your app key',autocomplete:'off',style:{flex:1,minWidth:0,border:'1.5px solid var(--line)',borderRadius:'10px',padding:'9px 11px',background:'var(--surface)'}});
       const saveKey = h('button',{class:'btn sm blue',onclick:()=>{ CFG.key = keyIn.value.trim(); AI.off = !CFG.key; AI.toldKey = false; PhotoGen.out = false; News.at = 0; News.load(); UI.pill(CFG.key ? 'Key saved' : 'Key removed'); load(); render(); }},'Save');
       sc.append(h('div',{class:'grouphd'},'AI people & photos'),
-        h('div',{class:'settingsrow'}, h('div',{style:{flex:1,minWidth:0}}, h('div',null,'Free AI left today'), h('div',{class:'small'}, usage ? `${pct}% left · about ${Math.floor(usage.left/58)} photos · resets at 1:00` : (CFG.key ? 'Checking…' : 'No key yet')), usage ? h('div',{class:'vibe',style:{marginTop:'8px',padding:'0',background:'none'}}, h('div',{class:'bar'},h('i',{style:{width:pct+'%'}}))) : null)),
+        h('div',{class:'settingsrow'}, h('div',{style:{flex:1,minWidth:0}}, h('div',null,'Free AI left today'), h('div',{class:'small'}, usage ? `${pct}% left · about ${Math.floor(usage.left/(S.settings.photoQ==='normal'?58:96))} photos · resets at 1:00` : (CFG.key ? 'Checking…' : 'No key yet')), usage ? h('div',{class:'vibe',style:{marginTop:'8px',padding:'0',background:'none'}}, h('div',{class:'bar'},h('i',{style:{width:pct+'%'}}))) : null)),
         h('div',{class:'settingsrow'}, h('div',null,h('div',null,'Speed'),h('div',{class:'small'},'Smart thinks first: a bit better, slower, uses more of the daily budget.')), seg([['quick','Fast'],['default','Smart']], AI.tier(), v=>{ S.settings.tier=v; saveS(); })),
+        h('div',{class:'settingsrow'}, h('div',null,h('div',null,'Photo quality'),h('div',{class:'small'},'Sharp: more detail, about 90 photos a day. Normal: about 150.')), seg([['sharp','Sharp'],['normal','Normal']], S.settings.photoQ==='normal'?'normal':'sharp', v=>{ S.settings.photoQ=v; saveS(); })),
         h('div',{class:'settingsrow'}, h('div',null,h('div',null,'AI photos on this phone'),h('div',{class:'small'}, `${PhotoGen.count()} made so far. When the daily budget runs out, these come back (never the same one within 50 minutes).`))),
         h('div',{class:'settingsrow',style:{flexDirection:'column',alignItems:'stretch'}}, h('div',null,'App key'), h('div',{style:{display:'flex',gap:'8px',marginTop:'6px'}}, keyIn, saveKey), h('div',{class:'small',style:{marginTop:'6px'}},'This key unlocks your free AI server so nobody else can use up your daily budget. Don\'t share it.')));
       sc.append(h('div',{class:'grouphd'},'Photos'), h('button',{class:'settingsrow',style:{width:'100%',textAlign:'left'},onclick:openLibrary}, h('div',null,h('div',null,'Photo library'),h('div',{class:'small'}, LIB.length ? `${LIB.length} of your own photo${LIB.length>1?'s':''} in the feed` : 'Add your own photos to the feed')), icon('chevR')));

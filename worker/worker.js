@@ -30,9 +30,10 @@ export default {
     }
     if (path === '/img'){
       const p = (url.searchParams.get('p') || '').slice(0, 1700); if (!p) return J({error:'missing prompt'}, 400);
-      if ((await used(env)) + IMG_COST > LIMIT) return J({limit:true}, 429);
-      let out; try { out = await env.AI.run(IMG, {prompt: p + SAFE, steps: 4}); } catch (e) { const m = String((e && e.message) || e); const lim = /neuron|limit|quota|exceed|capacity|4006/i.test(m); return J({error: m.slice(0,240), limit: lim}, lim ? 429 : 502); }
-      add(env, ctx, IMG_COST);
+      const steps = url.searchParams.get('st') === '8' ? 8 : 4; const cost = steps === 8 ? 96 : IMG_COST;
+      if ((await used(env)) + cost > LIMIT) return J({limit:true}, 429);
+      let out; try { out = await env.AI.run(IMG, {prompt: p + SAFE, steps: steps}); } catch (e) { const m = String((e && e.message) || e); const lim = /neuron|limit|quota|exceed|capacity|4006/i.test(m); return J({error: m.slice(0,240), limit: lim}, lim ? 429 : 502); }
+      add(env, ctx, cost);
       if (!out || !out.image) return J({error:'no image'}, 502);
       const bin = Uint8Array.from(atob(out.image), function(c){ return c.charCodeAt(0); });
       return new Response(bin, {headers: Object.assign({'content-type':'image/jpeg','cache-control':'private, max-age=31536000'}, CORS)});
