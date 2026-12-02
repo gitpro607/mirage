@@ -913,12 +913,17 @@ function cleanText(t, max=400){ return String(t||'').replace(/\s+\n/g,'\n').repl
 
 // ───────────────────────── people & avatars ─────────────────────────
 let FACES = [], FLOWERS = [], FACE_BY = {}, STRANGER_FACES = [];
+const FEM = /^(its[._]?)?(sofi|sophi|lena|julia|jade|priya|ines|sena|nour|femke|kels|sarah|jess|leah|nina|bryony|elvina|luna|emma|mia|ava|lily|ella|chloe|zoe|grace|amy|kate|anna|maria|laura|lisa|eva|hannah|sara|isla|ruby|maya|olivia|ellie|lucy|amber|jasmine|aaliyah|bella|nadia|yasmin|lara|lea|noor|fatima|elif|lotte|nora|ivy|alice|megan|holly|katie|xoxo|girl|princess|babe)/i;
+const MAS = /^(its[._]?)?(k3vin|kevin|marcus|dxnny|danny|mo[._]|thiago|benji|oskar|ruben|tom|bart|mikey|mike|big[._]dre|tomasz|kaito|jake|josh|liam|noah|ethan|ryan|adam|omar|ali|sam_|jay|chris|matt|nick|luke|leo|max|ben|dan|joe|alex[._]b|tyler|kyle|jordan|mason|lucas|dylan|connor|aiden|zack|zach|bro|boy|king|guy)/i;
+function nameGender(u){ u = String(u||'').toLowerCase(); if(FEM.test(u)) return 'f'; if(MAS.test(u)) return 'm'; return null; }
 function personOf(u){
   u = String(u||'').replace(/^@/,'').toLowerCase();
   if(S && S.me && u === S.me.u) return {u, name:S.me.name, me:true};
   const p = PBYU[u]; if(p){ const custom = S && S.pav && S.pav[p.id]; return {u:p.u, name:p.name, p, img: custom ? assetURL(custom) : (p.face?`img/a/${p.face}.jpg`:null), ver:p.ver, grad:STRANGER_COLORS[hash(p.u)%STRANGER_COLORS.length]}; }
   const hh = hash(u); const kind = hh%20; const pool = STRANGER_FACES.filter(f=>!(S && S.me && S.me.avatar && S.me.avatar.f===f));
-  if(kind < 13 && pool.length) return {u, img:`img/a/${pool[hh%pool.length]}.jpg`};
+  const g = nameGender(u); const gp = pool.filter(f => { const x = FACE_BY[f]; return x && x.gender === g; });
+  if(g && kind < 13 && gp.length) return {u, img:`img/a/${gp[hh%gp.length]}.jpg`};
+  if(kind < 13) return {u, grad:STRANGER_COLORS[hh%STRANGER_COLORS.length]};
   if(kind < 17) return {u, grad:STRANGER_COLORS[hh%STRANGER_COLORS.length]};
   return {u};
 }
@@ -995,7 +1000,7 @@ const AI = {
 // ───────────────────────── prompts ─────────────────────────
 const PR = {
   lang(){ return 'Everyone writes in English: casual, online, the way people really type on Instagram. The little foreign words in someone\'s style are fine.'; },
-  person(p){ return `@${p.u} — ${p.name.split(' ')[0]}, ${p.age}, ${p.city} [${p.lang}]: ${p.v}. Types: ${p.ty}`; },
+  person(p){ return `@${p.u} — ${p.name.split(' ')[0]} (${p.g==='f'?'woman':'man'}, ${p.age}, ${p.city}): ${p.v}. Voice: ${p.ty}`; },
   cast(ids){ return ids.map(id=>this.person(PBY[id])).join('\n'); },
   castFor(authorId, n=10){ const set = new Set(); if(authorId && PBY[authorId]){ set.add(authorId); (PBY[authorId].v.match(/@[a-z0-9._]+/g)||[]).forEach(m=>{ const p=PBYU[m.slice(1)]; if(p) set.add(p.id); }); }
     shuffle(PERSONAS.map(p=>p.id)).forEach(id=>{ if(set.size<n) set.add(id); }); return [...set]; },
@@ -1004,6 +1009,8 @@ const PR = {
 "the confession disguised as an accusation" · "nah this caption is wild 😭" · "you owe me money then cause no" · "why are you putting this on my feed bro" · "i just need the game to drop already man" · "bro is projecting so hard right now" → reply "@that.guy literally caught in 4k" → reply "dont ever speak for me again" · "💀💀💀" · "we got callouts before the actual drop" · "@bartwilliam_740 this is literally you" · "@jess.xo_22 😭😭"
 RULES
 - Almost everyone on the app is 19–26. Write like twenty-somethings online, never like a brand, a teacher or a parent.
+- EVERY PERSON SOUNDS DIFFERENT. Cast members write exactly in their own "Voice" and personality; never give everyone the same slang. Words like "bro", "mate", "fr", "ngl" belong only to people whose voice uses them. A sweet person stays sweet, a deadpan person stays deadpan, an ALL CAPS person writes in caps.
+- Invented strangers: pick a username that fits who they are, and let their comment match that person.
 - SHORT. Most comments are 2–8 words, max 14. Some are 1 word or only emoji. Never two full sentences.
 - Never describe or explain the photo ("What a beautiful sunset with vibrant colors" is banned). React like a person: a callout, a joke, a dry observation about the caption, a roast, hype, thirst ("ok who allowed this 👀"), an off-topic tangent, a question that goes nowhere.
 - People tag their friends: some comments are just a tag plus a few words or an emoji. Invent realistic handles with numbers and underscores (like @bartwilliam_740, @jess.xo_22, @mikey.b_09). Cast members also tag each other by their handles.
