@@ -1,6 +1,6 @@
 // mirage-api: free backend for Mirage on Cloudflare Workers (free plan).
 // Photos: provider chain (Cloudflare Flux first, then every provider that has a key), plus a nightly pool.
-// Text: Gemma 4, then free fallbacks (Hugging Face, Pollinations, and any provider with a key). News: Google News RSS. Every route needs x-mirage-key (or ?k=).
+// Text: Gemma 4, then free fallbacks (Gemini, Hugging Face, Pollinations, and any provider with a key). News: Google News RSS. Every route needs x-mirage-key (or ?k=).
 const FAST = '@cf/google/gemma-4-26b-a4b-it';
 const IMG = '@cf/black-forest-labs/flux-1-schnell';
 const LIMIT = 9000;
@@ -54,17 +54,17 @@ const PROVIDERS = [
 ];
 // ── text fallbacks: when Cloudflare's daily AI is used up, other free AIs write the comments and DMs
 const OAI = [
+  {id:'gemini', key:'GEMINI_KEY', vision:true, url:'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', models:['gemini-3.5-flash-lite','gemini-flash-lite-latest','gemini-3.5-flash','gemma-4-26b-a4b-it']},
   {id:'hf', key:'HF_TOKEN', url:'https://router.huggingface.co/v1/chat/completions', models:['meta-llama/Llama-3.3-70B-Instruct','google/gemma-3-27b-it','Qwen/Qwen2.5-72B-Instruct','meta-llama/Llama-3.1-8B-Instruct']},
   {id:'groq', key:'GROQ_KEY', url:'https://api.groq.com/openai/v1/chat/completions', models:['llama-3.3-70b-versatile','llama-3.1-8b-instant']},
   {id:'cerebras', key:'CEREBRAS_KEY', url:'https://api.cerebras.ai/v1/chat/completions', models:['llama-3.3-70b','llama3.1-8b']},
-  {id:'gemini', key:'GEMINI_KEY', url:'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', models:['gemini-2.5-flash','gemini-2.0-flash']},
   {id:'openrouter', key:'OPENROUTER_KEY', url:'https://openrouter.ai/api/v1/chat/completions', models:['meta-llama/llama-3.3-70b-instruct:free','google/gemma-3-27b-it:free']},
   {id:'mistral', key:'MISTRAL_KEY', url:'https://api.mistral.ai/v1/chat/completions', models:['mistral-small-latest']},
   {id:'together', key:'TOGETHER_KEY', url:'https://api.together.xyz/v1/chat/completions', models:['meta-llama/Llama-3.3-70B-Instruct-Turbo-Free']},
   {id:'pollinations', key:'POLLI_KEY', url:'https://gen.pollinations.ai/v1/chat/completions', models:['openai']},
   {id:'pollinations-free', key:null, url:'https://text.pollinations.ai/openai', models:['openai']},
 ];
-async function textFallback(env, messages, maxTok){
+async function textFallback(env, messages, maxTok, withImgs){
   const log = [];
   for (const pv of OAI){
     if (pv.key && !env[pv.key]) continue;
@@ -73,7 +73,7 @@ async function textFallback(env, messages, maxTok){
       try {
         const H = {'content-type':'application/json'}; if (pv.key) H.Authorization = 'Bearer ' + env[pv.key];
         const ac = new AbortController(); const t = setTimeout(function(){ ac.abort(); }, 25000);
-        const r = await fetch(pv.url, {method:'POST', headers:H, signal: ac.signal, body: JSON.stringify({model: model, messages: messages, max_tokens: maxTok, temperature: 0.9})});
+        const r = await fetch(pv.url, {method:'POST', headers:H, signal: ac.signal, body: JSON.stringify({model: model, messages: (pv.vision && withImgs) ? withImgs(messages) : messages, max_tokens: maxTok, temperature: 0.9})});
         clearTimeout(t);
         const body = await r.text();
         if (r.ok){ let text = ''; try { const j = JSON.parse(body); const m = j.choices && j.choices[0] && j.choices[0].message; text = (m && m.content) || ''; } catch(e){ text = body; }
@@ -161,7 +161,7 @@ export default {
       if (smart) params.reasoning_effort = 'low'; else params.chat_template_kwargs = {enable_thinking: false};
       const withImgs = function(ms){ if (!imgs.length) return ms; const c = ms.slice(); const last = c[c.length-1]; c[c.length-1] = {role: last.role, content: [{type:'text', text: last.content}].concat(imgs.map(function(u){ return {type:'image_url', image_url:{url:u}}; }))}; return c; };
       const run = function(ms, stream){ return env.AI.run(FAST, Object.assign({}, params, {messages: ms, stream: !!stream})); };
-      const fallback = async function(){ const r = await textFallback(env, messages, smart ? 2000 : Math.min(1500, b.max_tokens || 1100)); return r ? J({text: r.text, via: r.prov}) : J({limit:true}, 429); };
+      const fallback = async function(){ const r = await textFallback(env, messages, smart ? 2000 : Math.min(1500, b.max_tokens || 1100), withImgs); return r ? J({text: r.text, via: r.prov}) : J({limit:true}, 429); };
       if (b.fb === 1 || await env.KV.get('cf-out:'+day())) return fallback();
       try {
         if (b.stream){ let s; try { s = await run(withImgs(messages), true); } catch(e){ if (!imgs.length) throw e; s = await run(messages, true); } add(env, ctx, est); return new Response(s, {headers: Object.assign({'content-type':'text/event-stream','cache-control':'no-cache'}, CORS)}); }
