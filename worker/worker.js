@@ -12,6 +12,13 @@ function day(){ return new Date().toISOString().slice(0,10); }
 async function used(env){ return parseFloat(await env.KV.get('u:'+day()) || '0'); }
 function add(env, ctx, n){ ctx.waitUntil((async function(){ const k='u:'+day(); const v=parseFloat(await env.KV.get(k)||'0')+(n||0); await env.KV.put(k, String(Math.round(v*10)/10), {expirationTtl:172800}); })()); }
 function decode(s){ return s.replace(/<!\[CDATA\[|\]\]>/g,'').replace(/&amp;/g,'&').replace(/&#39;|&apos;/g,"'").replace(/&quot;/g,'"').replace(/&lt;/g,'<').replace(/&gt;/g,'>').trim(); }
+function month(){ return new Date().toISOString().slice(0,7); }
+async function hfImage(env, prompt, steps){
+  if (!env.HF_TOKEN) return null; if (await env.KV.get('hf-out:'+month())) return null;
+  try { const r = await fetch('https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell', {method:'POST', headers:{'Authorization':'Bearer '+env.HF_TOKEN,'content-type':'application/json','accept':'image/jpeg'}, body: JSON.stringify({inputs: prompt, parameters:{num_inference_steps: Math.min(steps, 4)}})});
+    if (r.status === 402 || r.status === 429){ await env.KV.put('hf-out:'+month(), '1', {expirationTtl: 2764800}); return null; }
+    if (!r.ok || !(r.headers.get('content-type')||'').startsWith('image/')) return null;
+    return new Uint8Array(await r.arrayBuffer()); } catch (e) { return null; } }
 async function rss(u, n, tag){ const out=[]; try{ const r = await fetch(u, {headers:{'user-agent':'Mozilla/5.0 (mirage news)'}}); const x = await r.text(); const re = /<item>[\s\S]*?<title>([\s\S]*?)<\/title>/g; let m; while((m = re.exec(x)) && out.length < n){ const t = decode(m[1]).replace(/\s+-\s+[^-]{2,40}$/,''); if(t) out.push(tag ? t+' ('+tag+')' : t); } }catch(e){} return out; }
 export default {
   async fetch(req, env, ctx){
@@ -20,7 +27,7 @@ export default {
     if (path === '/') return J({ok:true, app:'mirage-api'});
     const key = req.headers.get('x-mirage-key') || url.searchParams.get('k');
     if (!env.MIRAGE_KEY || key !== env.MIRAGE_KEY) return J({error:'unauthorized'}, 401);
-    if (path === '/usage'){ const u = await used(env); const d = new Date(); const reset = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()+1); return J({used:Math.round(u), limit:LIMIT, left:Math.max(0, Math.round(LIMIT-u)), resetAt:reset}); }
+    if (path === '/usage'){ const u = await used(env); const d = new Date(); const reset = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()+1); const hf = !env.HF_TOKEN ? false : ((await env.KV.get('hf-out:'+month())) ? 'out' : true); return J({used:Math.round(u), limit:LIMIT, left:Math.max(0, Math.round(LIMIT-u)), resetAt:reset, hf:hf}); }
     if (path === '/news'){
       const c = await env.KV.get('news', 'json'); if (c && Date.now() - c.at < 3600000) return J(c);
       const parts = await Promise.all([ rss('https://news.google.com/rss?hl=en-US&gl=US&ceid=US:en', 8), rss('https://news.google.com/rss/headlines/section/topic/ENTERTAINMENT?hl=en-US&gl=US&ceid=US:en', 4, 'entertainment'), rss('https://news.google.com/rss?hl=nl&gl=BE&ceid=BE:nl', 3, 'Belgium') ]);
@@ -31,12 +38,15 @@ export default {
     if (path === '/img'){
       const p = (url.searchParams.get('p') || '').slice(0, 1700); if (!p) return J({error:'missing prompt'}, 400);
       const steps = url.searchParams.get('st') === '8' ? 8 : 4; const cost = steps === 8 ? 96 : IMG_COST;
-      if ((await used(env)) + cost > LIMIT) return J({limit:true}, 429);
-      let out; try { out = await env.AI.run(IMG, {prompt: p + SAFE, steps: steps}); } catch (e) { const m = String((e && e.message) || e); const lim = /neuron|limit|quota|exceed|capacity|4006/i.test(m); return J({error: m.slice(0,240), limit: lim}, lim ? 429 : 502); }
-      add(env, ctx, cost);
-      if (!out || !out.image) return J({error:'no image'}, 502);
-      const bin = Uint8Array.from(atob(out.image), function(c){ return c.charCodeAt(0); });
-      return new Response(bin, {headers: Object.assign({'content-type':'image/jpeg','cache-control':'private, max-age=31536000'}, CORS)});
+      const imgRes = function(bin, prov){ return new Response(bin, {headers: Object.assign({'content-type':'image/jpeg','cache-control':'private, max-age=31536000','x-provider':prov,'Access-Control-Expose-Headers':'x-provider'}, CORS)}); };
+      let cfLimited = (await used(env)) + cost > LIMIT;
+      if (!cfLimited){
+        try { const out = await env.AI.run(IMG, {prompt: p + SAFE, steps: steps}); add(env, ctx, cost);
+          if (out && out.image) return imgRes(Uint8Array.from(atob(out.image), function(c){ return c.charCodeAt(0); }), 'cf');
+        } catch (e) { const m = String((e && e.message) || e); cfLimited = /neuron|limit|quota|exceed|capacity|4006/i.test(m); if (!cfLimited) return J({error: m.slice(0,240)}, 502); }
+      }
+      const hb = await hfImage(env, p + SAFE, steps); if (hb) return imgRes(hb, 'hf');
+      return J({limit:true}, 429);
     }
     if (path === '/llm' && req.method === 'POST'){
       let b; try { b = await req.json(); } catch(e) { return J({error:'bad json'}, 400); }
