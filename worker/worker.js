@@ -1,33 +1,86 @@
 // mirage-api: free backend for Mirage on Cloudflare Workers (free plan).
-// Images: Flux-1-schnell. Text: Gemma 4 (thinking off = fast/cheap, low thinking = smart). News: Google News RSS.
-// Every route needs the x-mirage-key header (or ?k=) so nobody else can use up the free daily budget.
+// Photos: provider chain (Cloudflare Flux first, then every provider that has a key), plus a nightly pool.
+// Text: Gemma 4. News: Google News RSS. Every route needs x-mirage-key (or ?k=).
 const FAST = '@cf/google/gemma-4-26b-a4b-it';
 const IMG = '@cf/black-forest-labs/flux-1-schnell';
-const LIMIT = 9300;
-const IMG_COST = 58;
+const LIMIT = 9000;
+const COST4 = 110, COST8 = 175;
 const SAFE = ', adult, fully clothed, safe for work, no text, no watermark';
-const CORS = {'Access-Control-Allow-Origin':'*','Access-Control-Allow-Headers':'content-type,x-mirage-key','Access-Control-Allow-Methods':'GET,POST,OPTIONS','Access-Control-Max-Age':'86400'};
+const CORS = {'Access-Control-Allow-Origin':'*','Access-Control-Allow-Headers':'content-type,x-mirage-key','Access-Control-Allow-Methods':'GET,POST,OPTIONS','Access-Control-Max-Age':'86400','Access-Control-Expose-Headers':'x-provider'};
 function J(o, s){ return new Response(JSON.stringify(o), {status: s||200, headers: Object.assign({'content-type':'application/json'}, CORS)}); }
 function day(){ return new Date().toISOString().slice(0,10); }
-async function used(env){ return parseFloat(await env.KV.get('u:'+day()) || '0'); }
-function add(env, ctx, n){ ctx.waitUntil((async function(){ const k='u:'+day(); const v=parseFloat(await env.KV.get(k)||'0')+(n||0); await env.KV.put(k, String(Math.round(v*10)/10), {expirationTtl:172800}); })()); }
+async function used(env){ if (await env.KV.get('cf-out:'+day())) return LIMIT; return parseFloat(await env.KV.get('u:'+day()) || '0'); }
+async function addNow(env, n){ const k='u:'+day(); const v=parseFloat(await env.KV.get(k)||'0')+(n||0); await env.KV.put(k, String(Math.round(v*10)/10), {expirationTtl:172800}); }
+function add(env, ctx, n){ ctx.waitUntil(addNow(env, n)); }
+function isQuota(m){ return /4006|neuron|daily free allocation|quota|exceed/i.test(m); }
 function decode(s){ return s.replace(/<!\[CDATA\[|\]\]>/g,'').replace(/&amp;/g,'&').replace(/&#39;|&apos;/g,"'").replace(/&quot;/g,'"').replace(/&lt;/g,'<').replace(/&gt;/g,'>').trim(); }
-function month(){ return new Date().toISOString().slice(0,7); }
-async function hfImage(env, prompt, steps){
-  if (!env.HF_TOKEN) return null; if (await env.KV.get('hf-out:'+month())) return null;
-  try { const r = await fetch('https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell', {method:'POST', headers:{'Authorization':'Bearer '+env.HF_TOKEN,'content-type':'application/json','accept':'image/jpeg'}, body: JSON.stringify({inputs: prompt, parameters:{num_inference_steps: Math.min(steps, 4)}})});
-    if (r.status === 402 || r.status === 429){ await env.KV.put('hf-out:'+month(), '1', {expirationTtl: 2764800}); return null; }
-    if (!r.ok || !(r.headers.get('content-type')||'').startsWith('image/')) return null;
-    return new Uint8Array(await r.arrayBuffer()); } catch (e) { return null; } }
+function b64(s){ return Uint8Array.from(atob(s), function(c){ return c.charCodeAt(0); }); }
+async function bytesFromJson(j){ let d = (j.data && j.data[0]) || (j.images && j.images[0]) || (j.output && (Array.isArray(j.output) ? j.output[0] : j.output)) || j;
+  if (d && d.b64_json) return b64(d.b64_json); if (d && d.base64) return b64(d.base64); if (typeof d === 'string' && d.indexOf('http') === 0) d = {url: d};
+  if (d && d.url){ const r = await fetch(d.url); if (r.ok) return new Uint8Array(await r.arrayBuffer()); } return null; }
+// ── providers (each only runs when its key is set as a Worker secret)
+const PROVIDERS = [
+  {id:'hf', key:'HF_TOKEN', name:'Hugging Face', run: async function(env, p){
+    const r = await fetch('https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell', {method:'POST', headers:{'Authorization':'Bearer '+env.HF_TOKEN,'content-type':'application/json','accept':'image/jpeg'}, body: JSON.stringify({inputs: p, parameters:{num_inference_steps: 4}})});
+    if (r.ok && (r.headers.get('content-type')||'').indexOf('image/') === 0) return {bin: new Uint8Array(await r.arrayBuffer())};
+    const r2 = await fetch('https://router.huggingface.co/v1/images/generations', {method:'POST', headers:{'Authorization':'Bearer '+env.HF_TOKEN,'content-type':'application/json'}, body: JSON.stringify({model:'black-forest-labs/FLUX.1-schnell', prompt: p, response_format:'b64_json'})});
+    if (r2.ok){ const bin = await bytesFromJson(await r2.json()); if (bin) return {bin: bin}; }
+    return {status: r2.status || r.status, body: (await r2.text().catch(function(){ return ''; })) || ''}; }},
+  {id:'together', key:'TOGETHER_KEY', name:'Together AI', run: async function(env, p){
+    const r = await fetch('https://api.together.xyz/v1/images/generations', {method:'POST', headers:{'Authorization':'Bearer '+env.TOGETHER_KEY,'content-type':'application/json'}, body: JSON.stringify({model:'black-forest-labs/FLUX.1-schnell-Free', prompt: p, width: 768, height: 960, steps: 4, n: 1, response_format:'b64_json'})});
+    if (r.ok){ const bin = await bytesFromJson(await r.json()); if (bin) return {bin: bin}; } return {status: r.status, body: await r.text().catch(function(){ return ''; })}; }},
+  {id:'pollinations', key:'POLLI_KEY', name:'Pollinations', run: async function(env, p){
+    const r = await fetch('https://gen.pollinations.ai/image/' + encodeURIComponent(p) + '?model=flux&width=768&height=960&nologo=true&private=true&seed=' + Math.floor(Math.random()*1e9), {headers:{'Authorization':'Bearer '+env.POLLI_KEY}});
+    if (r.ok && (r.headers.get('content-type')||'').indexOf('image/') === 0) return {bin: new Uint8Array(await r.arrayBuffer())}; return {status: r.status, body: await r.text().catch(function(){ return ''; })}; }},
+  {id:'fal', key:'FAL_KEY', name:'fal.ai', run: async function(env, p){
+    const r = await fetch('https://fal.run/fal-ai/flux/schnell', {method:'POST', headers:{'Authorization':'Key '+env.FAL_KEY,'content-type':'application/json'}, body: JSON.stringify({prompt: p, image_size:'portrait_4_3', num_inference_steps: 4, num_images: 1})});
+    if (r.ok){ const bin = await bytesFromJson(await r.json()); if (bin) return {bin: bin}; } return {status: r.status, body: await r.text().catch(function(){ return ''; })}; }},
+  {id:'nebius', key:'NEBIUS_KEY', name:'Nebius', run: async function(env, p){
+    const r = await fetch('https://api.studio.nebius.com/v1/images/generations', {method:'POST', headers:{'Authorization':'Bearer '+env.NEBIUS_KEY,'content-type':'application/json'}, body: JSON.stringify({model:'black-forest-labs/flux-schnell', prompt: p, width: 768, height: 960, num_inference_steps: 4, response_format:'b64_json'})});
+    if (r.ok){ const bin = await bytesFromJson(await r.json()); if (bin) return {bin: bin}; } return {status: r.status, body: await r.text().catch(function(){ return ''; })}; }},
+];
+async function cfImage(env, ctx, p, steps){
+  const cost = steps === 8 ? COST8 : COST4; if ((await used(env)) + cost > LIMIT) return null;
+  try { const out = await env.AI.run(IMG, {prompt: p, steps: steps}); await addNow(env, cost); if (out && out.image) return b64(out.image); }
+  catch (e) { const m = String((e && e.message) || e); if (isQuota(m)) await env.KV.put('cf-out:'+day(), '1', {expirationTtl:172800}); else await env.KV.put('last:cf', JSON.stringify({at:Date.now(), status:0, body:m.slice(0,240)}), {expirationTtl:2764800}); }
+  return null; }
+async function chain(env, ctx, prompt, steps){
+  const p = prompt + SAFE;
+  const c = await cfImage(env, ctx, p, steps); if (c) return {bin: c, prov: 'cf'};
+  for (const pr of PROVIDERS){
+    if (!env[pr.key]) continue; if (await env.KV.get('out:'+pr.id+':'+day())) continue;
+    let res; try { res = await pr.run(env, p); } catch (e) { res = {status: 0, body: String(e)}; }
+    if (res && res.bin && res.bin.length > 2000){ await env.KV.put('last:'+pr.id, JSON.stringify({at:Date.now(), status:200, body:'ok'}), {expirationTtl:2764800}); return {bin: res.bin, prov: pr.id}; }
+    await env.KV.put('last:'+pr.id, JSON.stringify({at:Date.now(), status:res.status, body:String(res.body||'').slice(0,240)}), {expirationTtl:2764800});
+    if ([401, 402, 403, 429].indexOf(res.status) >= 0) await env.KV.put('out:'+pr.id+':'+day(), '1', {expirationTtl:172800});
+  }
+  return null; }
+// ── nightly pool: the app queues prompts, the cron turns leftover budget into photos
+async function poolIndex(env){ return (await env.KV.get('pool:index', 'json')) || []; }
+async function fillPool(env, ctx, max){
+  const q = (await env.KV.get('pool:queue', 'json')) || []; if (!q.length) return 0;
+  const idx = await poolIndex(env); let made = 0; const started = Date.now();
+  while (q.length && made < max && Date.now() - started < 600000){
+    const job = q.shift(); const r = await chain(env, ctx, job.p, 4); if (!r) { q.unshift(job); break; }
+    const id = 'p' + Date.now().toString(36) + Math.random().toString(36).slice(2,6);
+    await env.KV.put('pool:img:'+id, r.bin, {metadata:{pid: job.pid}}); idx.push({id: id, pid: job.pid, m: job.m || '', d: (job.d || '').slice(0,160), at: Date.now(), by: r.prov}); made++;
+  }
+  while (idx.length > 6000){ const old = idx.shift(); await env.KV.delete('pool:img:'+old.id); }
+  await env.KV.put('pool:index', JSON.stringify(idx)); await env.KV.put('pool:queue', JSON.stringify(q.slice(0, 600)));
+  return made; }
 async function rss(u, n, tag){ const out=[]; try{ const r = await fetch(u, {headers:{'user-agent':'Mozilla/5.0 (mirage news)'}}); const x = await r.text(); const re = /<item>[\s\S]*?<title>([\s\S]*?)<\/title>/g; let m; while((m = re.exec(x)) && out.length < n){ const t = decode(m[1]).replace(/\s+-\s+[^-]{2,40}$/,''); if(t) out.push(tag ? t+' ('+tag+')' : t); } }catch(e){} return out; }
 export default {
+  async scheduled(event, env, ctx){ const h = new Date(event.scheduledTime || Date.now()).getUTCHours(); ctx.waitUntil(fillPool(env, ctx, h === 0 ? 60 : 30)); },
   async fetch(req, env, ctx){
     const url = new URL(req.url); const path = url.pathname;
     if (req.method === 'OPTIONS') return new Response(null, {headers: CORS});
     if (path === '/') return J({ok:true, app:'mirage-api'});
     const key = req.headers.get('x-mirage-key') || url.searchParams.get('k');
     if (!env.MIRAGE_KEY || key !== env.MIRAGE_KEY) return J({error:'unauthorized'}, 401);
-    if (path === '/usage'){ const u = await used(env); const d = new Date(); const reset = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()+1); const hf = !env.HF_TOKEN ? false : ((await env.KV.get('hf-out:'+month())) ? 'out' : true); return J({used:Math.round(u), limit:LIMIT, left:Math.max(0, Math.round(LIMIT-u)), resetAt:reset, hf:hf}); }
+    if (path === '/usage'){ const u = await used(env); const d = new Date(); const reset = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()+1);
+      const provs = []; for (const pr of PROVIDERS){ provs.push({id: pr.id, name: pr.name, on: !!env[pr.key], out: !!(await env.KV.get('out:'+pr.id+':'+day())), last: await env.KV.get('last:'+pr.id, 'json')}); }
+      const idx = await poolIndex(env); const q = (await env.KV.get('pool:queue', 'json')) || [];
+      return J({used:Math.round(u), limit:LIMIT, left:Math.max(0, Math.round(LIMIT-u)), resetAt:reset, providers: provs, pool: idx.length, queue: q.length, cost:{normal:COST4, sharp:COST8}, hf: !!env.HF_TOKEN}); }
     if (path === '/news'){
       const c = await env.KV.get('news', 'json'); if (c && Date.now() - c.at < 3600000) return J(c);
       const parts = await Promise.all([ rss('https://news.google.com/rss?hl=en-US&gl=US&ceid=US:en', 8), rss('https://news.google.com/rss/headlines/section/topic/ENTERTAINMENT?hl=en-US&gl=US&ceid=US:en', 4, 'entertainment'), rss('https://news.google.com/rss?hl=nl&gl=BE&ceid=BE:nl', 3, 'Belgium') ]);
@@ -37,25 +90,26 @@ export default {
     }
     if (path === '/img'){
       const p = (url.searchParams.get('p') || '').slice(0, 1700); if (!p) return J({error:'missing prompt'}, 400);
-      const steps = url.searchParams.get('st') === '8' ? 8 : 4; const cost = steps === 8 ? 96 : IMG_COST;
-      const imgRes = function(bin, prov){ return new Response(bin, {headers: Object.assign({'content-type':'image/jpeg','cache-control':'private, max-age=31536000','x-provider':prov,'Access-Control-Expose-Headers':'x-provider'}, CORS)}); };
-      let cfLimited = (await used(env)) + cost > LIMIT;
-      if (!cfLimited){
-        try { const out = await env.AI.run(IMG, {prompt: p + SAFE, steps: steps}); add(env, ctx, cost);
-          if (out && out.image) return imgRes(Uint8Array.from(atob(out.image), function(c){ return c.charCodeAt(0); }), 'cf');
-        } catch (e) { const m = String((e && e.message) || e); cfLimited = /neuron|limit|quota|exceed|capacity|4006/i.test(m); if (!cfLimited) return J({error: m.slice(0,240)}, 502); }
-      }
-      const hb = await hfImage(env, p + SAFE, steps); if (hb) return imgRes(hb, 'hf');
+      const r = await chain(env, ctx, p, url.searchParams.get('st') === '8' ? 8 : 4);
+      if (r) return new Response(r.bin, {headers: Object.assign({'content-type':'image/jpeg','cache-control':'private, max-age=31536000','x-provider':r.prov}, CORS)});
       return J({limit:true}, 429);
     }
+    if (path === '/queue' && req.method === 'POST'){
+      let b; try { b = await req.json(); } catch(e) { return J({error:'bad json'}, 400); }
+      const add2 = (Array.isArray(b.jobs) ? b.jobs : []).filter(function(j){ return j && typeof j.p === 'string' && j.p.length < 1700; }).slice(0, 300).map(function(j){ return {p: j.p, pid: String(j.pid||''), m: String(j.m||''), d: String(j.d||'')}; });
+      const q = ((await env.KV.get('pool:queue', 'json')) || []).concat(add2).slice(-600); await env.KV.put('pool:queue', JSON.stringify(q));
+      return J({queue: q.length}); }
+    if (path === '/pool'){ const since = parseInt(url.searchParams.get('since') || '0', 10); const idx = await poolIndex(env); return J({items: idx.filter(function(x){ return x.at > since; }).slice(-800)}); }
+    if (path === '/pool/img'){ const id = url.searchParams.get('id') || ''; const v = await env.KV.get('pool:img:'+id, 'arrayBuffer'); if (!v) return J({error:'not found'}, 404);
+      return new Response(v, {headers: Object.assign({'content-type':'image/jpeg','cache-control':'private, max-age=31536000'}, CORS)}); }
     if (path === '/llm' && req.method === 'POST'){
       let b; try { b = await req.json(); } catch(e) { return J({error:'bad json'}, 400); }
       if (!b || !Array.isArray(b.messages) || !b.messages.length) return J({error:'no messages'}, 400);
       const smart = b.tier === 'smart';
       const messages = b.messages.slice(-40).map(function(m){ return {role: m.role === 'assistant' ? 'assistant' : (m.role === 'system' ? 'system' : 'user'), content: String(m.content || '').slice(0, 24000)}; });
       const imgs = Array.isArray(b.images) ? b.images.filter(function(x){ return typeof x === 'string' && x.indexOf('data:image/') === 0 && x.length < 3000000; }).slice(0, 4) : [];
-      const est = (smart ? 40 : 12) + imgs.length * 6;
-      if ((await used(env)) + est > LIMIT) return J({limit:true}, 429);
+      const est = (smart ? 40 : 14) + imgs.length * 6;
+      if (await env.KV.get('cf-out:'+day())) return J({limit:true}, 429);
       const params = {max_tokens: smart ? 3000 : Math.min(1500, b.max_tokens || 1100), temperature: 0.9};
       if (smart) params.reasoning_effort = 'low'; else params.chat_template_kwargs = {enable_thinking: false};
       const withImgs = function(ms){ if (!imgs.length) return ms; const c = ms.slice(); const last = c[c.length-1]; c[c.length-1] = {role: last.role, content: [{type:'text', text: last.content}].concat(imgs.map(function(u){ return {type:'image_url', image_url:{url:u}}; }))}; return c; };
@@ -66,7 +120,7 @@ export default {
         const n = out && out.usage && out.usage.neurons; add(env, ctx, n || est);
         const msg = out && out.choices && out.choices[0] && out.choices[0].message; const text = (msg && msg.content) || (out && out.response) || '';
         return J({text: text, neurons: n || null});
-      } catch (e) { const m = String((e && e.message) || e); const lim = /neuron|limit|quota|exceed|4006/i.test(m); return J({error: m.slice(0,240), limit: lim}, lim ? 429 : 502); }
+      } catch (e) { const m = String((e && e.message) || e); const lim = isQuota(m); if (lim) ctx.waitUntil(env.KV.put('cf-out:'+day(), '1', {expirationTtl:172800})); return J({error: m.slice(0,240), limit: lim}, lim ? 429 : 502); }
     }
     return J({error:'not found'}, 404);
   }
