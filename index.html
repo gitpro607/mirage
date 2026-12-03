@@ -2338,6 +2338,53 @@ const Pool = {
   async src(it){ const key = 'pool|'+it.id; const idx = PhotoGen.idx(); if(idx[key] && BLOBURL[idx[key].b]) return BLOBURL[idx[key].b];
     try{ const r = await fetch(API + '/pool/img?id=' + encodeURIComponent(it.id), {headers:{'x-mirage-key':CFG.key}}); if(!r.ok) return null; return PhotoGen.keep(key, await r.blob(), it.pid, it.m === 'me' || it.m === 'grp'); }catch(e){ return null; } },
 };
+// ── AI Horde from the phone: Horde blocks Cloudflare's server IPs, so the app submits the server's queued photo jobs itself
+// and hands the finished image link back to the server, which stores it in the shared pool.
+const HORDE_API = 'https://aihorde.net/api/v2';
+const Horde = {
+  busy: false,
+  st(){ let d = Store.get('horde'); if(!d){ d = {jobs: []}; Store.mem.horde = d; } return d; },
+  save(){ Store.put('horde', this.st(), 300); },
+  async done(lid, body){ try{ const r = await fetch(API + '/horde/done', {method:'POST', headers:{'content-type':'application/json','x-mirage-key':CFG.key}, body: JSON.stringify(Object.assign({lid}, body))}); return r.ok ? await r.json() : null; }catch(e){ return null; } },
+  async tick(){
+    if(!CFG.key || this.busy || document.visibilityState === 'hidden') return; this.busy = true;
+    try{
+      const d = this.st(); let got = 0;
+      for(const pj of d.jobs.slice()){
+        const H = {'apikey': pj.key, 'Client-Agent': 'mirage:1.0:private'};
+        try{
+          const c = await (await fetch(HORDE_API + '/generate/check/' + pj.id, {headers: H})).json();
+          const old = now() - pj.at > 30*60000;
+          if(c.faulted || c.is_possible === false || (old && !c.done) || (c.message && !('done' in c))){ await this.done(pj.lid, {fail: c.faulted ? 'faulted' : c.is_possible === false ? 'impossible' : old ? 'timeout' : String(c.message).slice(0, 40)}); d.jobs = d.jobs.filter(x => x !== pj); continue; }
+          if(!c.done) continue;
+          const st = await (await fetch(HORDE_API + '/generate/status/' + pj.id, {headers: H})).json();
+          const g = st.generations && st.generations[0];
+          const res = (!g || g.censored || !g.img) ? await this.done(pj.lid, {fail: g && g.censored ? 'censored' : 'empty'}) : await this.done(pj.lid, {url: g.img});
+          if(res && res.ok) got++;
+          if(res || now() - pj.at > 2*3600000) d.jobs = d.jobs.filter(x => x !== pj);
+        }catch(e){}
+      }
+      const want = 3 - d.jobs.length;
+      if(want > 0){
+        const r = await fetch(API + '/horde/jobs', {method:'POST', headers:{'content-type':'application/json','x-mirage-key':CFG.key}, body: JSON.stringify({n: want})});
+        const j = r.ok ? await r.json() : null;
+        for(const jb of (j && j.jobs) || []){
+          const H = {'content-type':'application/json', 'apikey': j.key, 'Client-Agent': 'mirage:1.0:private'};
+          const body = p => JSON.stringify({prompt: jb.prompt, params: p, models: [j.model], nsfw: false, censor_nsfw: true, r2: true, shared: false, trusted_workers: false, slow_workers: true});
+          try{
+            let sr = await fetch(HORDE_API + '/generate/async', {method:'POST', headers: H, body: body(j.params)}); let sj = await sr.json().catch(() => ({}));
+            if(!sj.id && /kudos|upfront|size|resolution|steps|pixels/i.test(String(sj.message||''))){ sr = await fetch(HORDE_API + '/generate/async', {method:'POST', headers: H, body: body(j.small)}); sj = await sr.json().catch(() => ({})); }
+            if(sj.id) d.jobs.push({id: sj.id, lid: jb.lid, key: j.key, at: now()});
+            else await this.done(jb.lid, {fail: 'submit ' + sr.status + ' ' + String(sj.rc || sj.message || '').slice(0, 30)});
+          }catch(e){ await this.done(jb.lid, {fail: 'network'}); }
+        }
+      }
+      this.save();
+      if(got) await Pool.sync().then(() => Pool.avatars());
+    }catch(e){}
+    this.busy = false; },
+  start(){ setTimeout(() => this.tick(), 20000); setInterval(() => this.tick(), 60000); },
+};
 async function genSrc(img, mode){
   const idx = PhotoGen.idx(), key = genKey(img);
   if(idx[key] && BLOBURL[idx[key].b]) return BLOBURL[idx[key].b];
@@ -2382,7 +2429,7 @@ personOf = function(u){ const r = _personOf(u); if(r && r.p && !(S && S.pav && S
 
 // ── Start-up hooks
 const _startApp = startApp;
-startApp = function(){ _startApp(); News.load(); setInterval(() => { News.load(); Pool.sync().then(() => Pool.avatars()); }, 3600000); Pool.sync().then(() => Pool.avatars()); setTimeout(() => Pool.feedQueue(), 12000); setTimeout(() => PhotoGen.ensureAvatars(), 6000);
+startApp = function(){ _startApp(); News.load(); setInterval(() => { News.load(); Pool.sync().then(() => Pool.avatars()); }, 3600000); Pool.sync().then(() => Pool.avatars()); setTimeout(() => Pool.feedQueue(), 12000); Horde.start(); setTimeout(() => PhotoGen.ensureAvatars(), 6000);
   if(!CFG.key) setTimeout(askKey, 900); };
 function askKey(){
   UI.sheet((sh, close) => {
@@ -2408,7 +2455,7 @@ openSettings = function(){
         h('div',{class:'settingsrow'}, h('div',{style:{flex:1,minWidth:0}}, h('div',null,'Free AI left today'), h('div',{class:'small'}, usage ? `${pct}% left · about ${Math.floor(usage.left/(S.settings.photoQ==='sharp'?175:110))} photos · resets at 1:00` : (CFG.key ? 'Checking…' : 'No key yet')), usage ? h('div',{class:'vibe',style:{marginTop:'8px',padding:'0',background:'none'}}, h('div',{class:'bar'},h('i',{style:{width:pct+'%'}}))) : null)),
         h('div',{class:'settingsrow'}, h('div',null,h('div',null,'Speed'),h('div',{class:'small'},'Smart thinks first: a bit better, slower, uses more of the daily budget.')), seg([['quick','Fast'],['default','Smart']], AI.tier(), v=>{ S.settings.tier=v; saveS(); })),
         h('div',{class:'settingsrow'}, h('div',null,h('div',null,'Photo pool'),h('div',{class:'small'}, usage ? `${usage.pool||0} photos on your server, ${usage.queue||0} waiting. Every night the server turns leftover free budget into new photos, so the pool keeps growing.` : '…'))),
-        h('div',{class:'settingsrow'}, h('div',{style:{flex:1,minWidth:0}},h('div',null,'Photo providers'),h('div',{class:'small'}, 'Cloudflare makes photos live. AI Horde (free) fills the photo pool all day.'), ...(usage && usage.providers ? [h('div',{class:'small',style:{marginTop:'6px',lineHeight:'1.6'}}, ['Cloudflare: ' + (usage.left > 0 ? 'on' : 'used up (retries every hour)')].concat(usage.providers.map(p => p.name + ': ' + (p.txt || (!p.on ? 'no key' : p.out ? 'used up today' : (p.last && p.last.status && p.last.status !== 200 ? 'error ' + p.last.status : 'on'))))).join(' · '))] : []))),
+        h('div',{class:'settingsrow'}, h('div',{style:{flex:1,minWidth:0}},h('div',null,'Photo providers'),h('div',{class:'small'}, 'Cloudflare makes photos live. AI Horde (free) makes photos for the pool while the app is open.'), ...(usage && usage.providers ? [h('div',{class:'small',style:{marginTop:'6px',lineHeight:'1.6'}}, ['Cloudflare: ' + (usage.left > 0 ? 'on' : 'used up (retries every hour)')].concat(usage.providers.map(p => p.name + ': ' + (p.txt || (!p.on ? 'no key' : p.out ? 'used up today' : (p.last && p.last.status && p.last.status !== 200 ? 'error ' + p.last.status : 'on'))))).join(' · '))] : []))),
         h('div',{class:'settingsrow',hidden:true}, h('div',null,h('div',null,'Backup photos'),h('div',{class:'small'}, !usage ? '…' : usage.hf === true ? 'Hugging Face is on: when today\'s photos run out, it makes extra ones (a few dozen a month).' : usage.hf === 'out' ? 'Hugging Face credits are used up this month.' : 'Off. No backup provider connected.'))),
         h('div',{class:'settingsrow'}, h('div',null,h('div',null,'Photo quality'),h('div',{class:'small'},'Normal: about 80 photos a day. Sharp: more detail, about 50.')), seg([['normal','Normal'],['sharp','Sharp']], S.settings.photoQ==='sharp'?'sharp':'normal', v=>{ S.settings.photoQ=v; saveS(); })),
         h('button',{class:'settingsrow',style:{width:'100%',textAlign:'left'},onclick:()=>confirmSheet('Remake AI photos?','All AI photos on this phone are deleted, including profile photos of the AI people. New ones come from the live budget and your server\'s pool.','Remake',async()=>{ const idx = PhotoGen.idx(); for(const k of Object.keys(idx)){ try{ await ImgStore.assets.delete(idx[k].b); }catch(e){} delete idx[k]; } PhotoGen.saveIdx(); S.genShown = {}; S.avQueued = {}; FEED.forEach(p => { if(p.img && p.img.alt) delete p.img.alt; }); saveS(); saveFeed(); UI.pill('AI photos cleared. New ones are on the way.'); Pool.feedQueue(); Pool.avatars(); UI.tab('home'); })}, h('div',null,h('div',null,'Remake AI photos'),h('div',{class:'small'},'Delete the AI photos on this phone (for example older-looking people) and get fresh ones.')), icon('chevR')),

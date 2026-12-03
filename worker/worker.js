@@ -163,11 +163,30 @@ async function hordeModel(env){
   } catch (e) {}
   const chosen = pick || alt; await env.KV.put('horde:model', JSON.stringify(Object.assign({at: Date.now()}, chosen || {name: null})), {expirationTtl: 7200});
   return chosen; }
+function hordeParams(m, small){ const params = m.flux ? {sampler_name: 'k_euler', cfg_scale: 1, steps: 4} : {sampler_name: 'k_dpmpp_2m', karras: true, cfg_scale: 5, steps: small ? 20 : 26};
+  params.width = small ? 640 : 768; params.height = small ? 800 : 960; params.n = 1; return params; }
+function hordePrompt(job){ return (job.p + SAFE).slice(0, 1600) + ' ### ' + HNEG; }
+// Horde hands back finished images as links on its R2 storage (Cloudflare object storage), never on the blocked API host
+function r2ok(u){ try { const x = new URL(u); return x.protocol === 'https:' && /(^|\.)(r2\.cloudflarestorage\.com|r2\.dev)$/.test(x.hostname); } catch (e) { return false; } }
+async function hordeKeep(env, idx, job, src){
+  let bin = null, ct = 'image/webp';
+  if (String(src).indexOf('http') === 0){ const ir = await fetch(src, {signal: AbortSignal.timeout(20000)}); if (!ir.ok) return 'img:' + ir.status; ct = ir.headers.get('content-type') || ct; bin = await ir.arrayBuffer(); }
+  else bin = b64(src).buffer;
+  if (!bin || bin.byteLength < 3000) return 'tiny';
+  const id = 'h' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  await env.KV.put('pool:img:' + id, bin, {metadata: {pid: job.pid, ct: ct}});
+  idx.push({id: id, pid: job.pid, m: job.m || '', d: (job.d || '').slice(0, 160), at: Date.now(), by: 'horde'}); return null; }
+async function hordeLog(env, add){ const prev = (await env.KV.get('last:horde', 'json')) || {};
+  const o = Object.assign({}, prev, add, {at: Date.now(), total: (prev.total || 0) + (add.stored || 0), log: (prev.log || []).concat(add.log || []).slice(-6)});
+  await env.KV.put('last:horde', JSON.stringify(o), {expirationTtl: 2764800}); }
+// Jobs lent to the phone come back to the queue after 2 hours if the phone never reports back
+async function hordeUnlend(env, q){ const lent = (await env.KV.get('horde:lent', 'json')) || []; const keep = [];
+  for (const l of lent){ if (Date.now() - l.at > 7200000){ if ((l.job.tries || 0) < 2) q.push(l.job); } else keep.push(l); }
+  if (keep.length !== lent.length) await env.KV.put('horde:lent', JSON.stringify(keep)); return keep; }
 async function hordeSubmit(env, job, small){
   const m = await hordeModel(env); if (!m) return {err: 'no model'};
-  const params = m.flux ? {sampler_name: 'k_euler', cfg_scale: 1, steps: 4} : {sampler_name: 'k_dpmpp_2m', karras: true, cfg_scale: 5, steps: small ? 20 : 26};
-  params.width = small ? 640 : 768; params.height = small ? 800 : 960; params.n = 1;
-  const body = {prompt: (job.p + SAFE).slice(0, 1600) + ' ### ' + HNEG, params: params, nsfw: false, censor_nsfw: true, trusted_workers: false, slow_workers: true, models: [m.name], r2: true, shared: false};
+  const params = hordeParams(m, small);
+  const body = {prompt: hordePrompt(job), params: params, nsfw: false, censor_nsfw: true, trusted_workers: false, slow_workers: true, models: [m.name], r2: true, shared: false};
   try {
     const r = await fetch(HORDE + '/generate/async', {method: 'POST', headers: hordeH(env), body: JSON.stringify(body), signal: AbortSignal.timeout(20000)});
     const t = await r.text(); let j = {}; try { j = JSON.parse(t); } catch (e) {}
@@ -190,26 +209,20 @@ async function hordeTick(env, budgetMs){
       const s = await (await fetch(HORDE + '/generate/status/' + pj.id, {headers: hordeH(env), signal: AbortSignal.timeout(20000)})).json();
       const g = s.generations && s.generations[0];
       if (!g || g.censored || !g.img){ log.push(g && g.censored ? 'censored' : 'empty'); continue; }
-      let bin = null, ct = 'image/webp';
-      if (String(g.img).indexOf('http') === 0){ const ir = await fetch(g.img, {signal: AbortSignal.timeout(20000)}); if (!ir.ok){ log.push('img:' + ir.status); continue; } ct = ir.headers.get('content-type') || ct; bin = await ir.arrayBuffer(); }
-      else bin = b64(g.img).buffer;
-      if (!bin || bin.byteLength < 3000){ log.push('tiny'); continue; }
-      const id = 'h' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-      await env.KV.put('pool:img:' + id, bin, {metadata: {pid: pj.job.pid, ct: ct}});
-      idx.push({id: id, pid: pj.job.pid, m: pj.job.m || '', d: (pj.job.d || '').slice(0, 160), at: Date.now(), by: 'horde'}); stored++;
+      const bad = await hordeKeep(env, idx, pj.job, g.img); if (bad){ log.push(bad); continue; } stored++;
     } catch (e) { keep.push(pj); log.push('err:' + String(e).slice(0, 60)); }
   }
-  const max = env.HORDE_KEY ? 8 : 3;
-  while (keep.length < max && q.length && Date.now() - started < budgetMs){
+  const max = env.HORDE_KEY ? 8 : 3; await hordeUnlend(env, q);
+  const banned = await env.KV.get('horde:ipban');
+  while (!banned && keep.length < max && q.length && Date.now() - started < budgetMs){
     const job = q.shift(); let res = await hordeSubmit(env, job, false);
     if (res.err && /kudos|upfront|size|resolution|steps|pixels/i.test(res.err)) res = await hordeSubmit(env, job, true);
     if (res.id){ keep.push({id: res.id, at: Date.now(), job: job, tries: job.tries || 0, model: res.model}); submitted++; }
-    else { q.unshift(job); log.push('submit:' + res.err); break; }
+    else { q.unshift(job); log.push('submit:' + res.err); if (/TimeoutIP/.test(res.err)) await env.KV.put('horde:ipban', '1', {expirationTtl: 21600}); break; }
   }
   if (stored){ while (idx.length > 6000){ const old = idx.shift(); await env.KV.delete('pool:img:' + old.id); } await env.KV.put('pool:index', JSON.stringify(idx)); }
   await env.KV.put('horde:pending', JSON.stringify(keep)); await env.KV.put('pool:queue', JSON.stringify(q.slice(0, 600)));
-  const prev = (await env.KV.get('last:horde', 'json')) || {};
-  await env.KV.put('last:horde', JSON.stringify({at: Date.now(), pending: keep.length, stored: stored, submitted: submitted, total: (prev.total || 0) + stored, model: keep[0] && keep[0].model, log: log.slice(-6)}), {expirationTtl: 2764800});
+  await hordeLog(env, {pending: keep.length, stored: stored, submitted: submitted, model: keep[0] && keep[0].model, log: log.slice(-6)});
   return stored; }
 async function rss(u, n, tag){ const out=[]; try{ const r = await fetch(u, {headers:{'user-agent':'Mozilla/5.0 (mirage news)'}}); const x = await r.text(); const re = /<item>[\s\S]*?<title>([\s\S]*?)<\/title>/g; let m; while((m = re.exec(x)) && out.length < n){ const t = decode(m[1]).replace(/\s+-\s+[^-]{2,40}$/,''); if(t) out.push(tag ? t+' ('+tag+')' : t); } }catch(e){} return out; }
 export default {
@@ -226,8 +239,8 @@ export default {
     if (!env.MIRAGE_KEY || key !== env.MIRAGE_KEY) return J({error:'unauthorized'}, 401);
     if (path === '/usage'){ const u = await used(env); const d = new Date(); const reset = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()+1);
       const provs = []; for (const pr of PROVIDERS){ provs.push({id: pr.id, name: pr.name, on: !!env[pr.key], out: !!(await env.KV.get('out:'+pr.id+':'+day())), last: await env.KV.get('last:'+pr.id, 'json')}); }
-      const lh = await env.KV.get('last:horde', 'json'); const hp = (await env.KV.get('horde:pending', 'json')) || [];
-      provs.push({id: 'horde', name: 'AI Horde', on: true, out: false, last: lh, pending: hp.length, txt: lh ? (lh.total || 0) + ' made, ' + hp.length + ' in progress' + (env.HORDE_KEY ? '' : ' (no account: slow queue)') : 'starting'});
+      const lh = await env.KV.get('last:horde', 'json'); const hp = (await env.KV.get('horde:pending', 'json')) || []; const hl = (await env.KV.get('horde:lent', 'json')) || [];
+      provs.push({id: 'horde', name: 'AI Horde', on: true, out: false, last: lh, pending: hp.length + hl.length, txt: lh ? (lh.total || 0) + ' made, ' + (hp.length + hl.length) + ' in progress (made while the app is open)' : 'starts when you open the app'});
       const idx = await poolIndex(env); const q = (await env.KV.get('pool:queue', 'json')) || [];
       return J({used:Math.round(u), limit:LIMIT, left:Math.max(0, Math.round(LIMIT-u)), resetAt:reset, providers: provs, pool: idx.length, queue: q.length, cost:{normal:COST4, sharp:COST8}, hf: !!env.HF_TOKEN}); }
     if (path === '/news'){
@@ -248,6 +261,26 @@ export default {
       const add2 = (Array.isArray(b.jobs) ? b.jobs : []).filter(function(j){ return j && typeof j.p === 'string' && j.p.length < 1700; }).slice(0, 300).map(function(j){ return {p: j.p, pid: String(j.pid||''), m: String(j.m||''), d: String(j.d||'')}; });
       const q = ((await env.KV.get('pool:queue', 'json')) || []).concat(add2).slice(-600); await env.KV.put('pool:queue', JSON.stringify(q));
       return J({queue: q.length}); }
+    if (path === '/horde/jobs' && req.method === 'POST'){
+      let b = {}; try { b = await req.json(); } catch(e) {}
+      const n = Math.max(0, Math.min(4, parseInt(b.n, 10) || 0)); const q = (await env.KV.get('pool:queue', 'json')) || [];
+      const lent = await hordeUnlend(env, q); const m = (await hordeModel(env)) || {name: 'Flux.1-Schnell fp8 (Compact)', flux: true};
+      const out = [];
+      while (out.length < n && q.length){ const job = q.shift(); const lid = 'l' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8); lent.push({lid: lid, job: job, at: Date.now()}); out.push({lid: lid, prompt: hordePrompt(job)}); }
+      if (out.length){ await env.KV.put('horde:lent', JSON.stringify(lent.slice(-60))); await env.KV.put('pool:queue', JSON.stringify(q.slice(0, 600))); }
+      return J({key: env.HORDE_KEY || '0000000000', model: m.name, params: hordeParams(m, false), small: hordeParams(m, true), jobs: out, queue: q.length}); }
+    if (path === '/horde/done' && req.method === 'POST'){
+      let b; try { b = await req.json(); } catch(e) { return J({error:'bad json'}, 400); }
+      const lent = (await env.KV.get('horde:lent', 'json')) || []; const i = lent.findIndex(function(l){ return l.lid === b.lid; });
+      if (i < 0) return J({error:'unknown job'}, 404);
+      const l = lent[i]; const why = String(b.fail || '').slice(0, 60);
+      if (!why && !r2ok(b.url)){ let host = ''; try { host = new URL(b.url).hostname; } catch(e) {} await hordeLog(env, {log: ['badhost:' + host.slice(0, 60)]}); return J({error:'bad url'}, 400); }
+      lent.splice(i, 1); await env.KV.put('horde:lent', JSON.stringify(lent));
+      let bad = why ? 'phone:' + why : null;
+      if (!bad){ const idx = await poolIndex(env); try { bad = await hordeKeep(env, idx, l.job, b.url); } catch(e) { bad = 'err:' + String(e).slice(0, 50); }
+        if (!bad){ while (idx.length > 6000){ const old = idx.shift(); await env.KV.delete('pool:img:' + old.id); } await env.KV.put('pool:index', JSON.stringify(idx)); await hordeLog(env, {stored: 1, by: 'phone'}); return J({ok: true}); } }
+      if ((l.job.tries || 0) < 2){ l.job.tries = (l.job.tries || 0) + 1; const q = (await env.KV.get('pool:queue', 'json')) || []; q.push(l.job); await env.KV.put('pool:queue', JSON.stringify(q.slice(0, 600))); }
+      await hordeLog(env, {log: [bad]}); return J({ok: false, err: bad}); }
     if (path === '/pool'){ const since = parseInt(url.searchParams.get('since') || '0', 10); const idx = await poolIndex(env); return J({items: idx.filter(function(x){ return x.at > since; }).slice(-800)}); }
     if (path === '/pool/img'){ const id = url.searchParams.get('id') || ''; const v = await env.KV.getWithMetadata('pool:img:'+id, 'arrayBuffer'); if (!v || !v.value) return J({error:'not found'}, 404);
       return new Response(v.value, {headers: Object.assign({'content-type': (v.metadata && v.metadata.ct) || 'image/jpeg','cache-control':'private, max-age=31536000'}, CORS)}); }
