@@ -1,9 +1,9 @@
 // mirage-api: free backend for Mirage on Cloudflare Workers (free plan).
-// Photos: provider chain (Cloudflare Flux first, then every provider that has a key), plus a nightly pool.
-// Text: Gemma 4, then free fallbacks (Gemini, Hugging Face, Pollinations, and any provider with a key). News: Google News RSS. Web lookup: Gemma 4 + Google Search. Every route needs x-mirage-key (or ?k=).
+// Photos: Cloudflare Flux first (live + nightly), AI Horde (free, async) fills the pool all day, plus any provider with a key.
+// Text: Gemma 4 on Cloudflare, then Gemini and Groq (and any provider with a key). News: Google News RSS. Web lookup: Tavily, then Gemma 4 + Google Search. Every route needs x-mirage-key (or ?k=).
 const FAST = '@cf/google/gemma-4-26b-a4b-it';
 const IMG = '@cf/black-forest-labs/flux-1-schnell';
-const LIMIT = 9000;
+const LIMIT = 8500;
 const COST4 = 110, COST8 = 175;
 const SAFE = ', adult, fully clothed, safe for work, no text, no watermark';
 const CORS = {'Access-Control-Allow-Origin':'*','Access-Control-Allow-Headers':'content-type,x-mirage-key','Access-Control-Allow-Methods':'GET,POST,OPTIONS','Access-Control-Max-Age':'86400','Access-Control-Expose-Headers':'x-provider'};
@@ -20,25 +20,6 @@ async function bytesFromJson(j){ let d = (j.data && j.data[0]) || (j.images && j
   if (d && d.url){ const r = await fetch(d.url); if (r.ok) return new Uint8Array(await r.arrayBuffer()); } return null; }
 // ── providers (each only runs when its key is set as a Worker secret)
 const PROVIDERS = [
-  {id:'hf', key:'HF_TOKEN', name:'Hugging Face', run: async function(env, p){
-    const H = {'Authorization':'Bearer '+env.HF_TOKEN,'content-type':'application/json'}; const log = [];
-    const routes = [
-      ['together', 'https://router.huggingface.co/together/v1/images/generations', {model:'black-forest-labs/FLUX.1-schnell', prompt: p, response_format:'b64_json', n:1}],
-      ['nebius', 'https://router.huggingface.co/nebius/v1/images/generations', {model:'black-forest-labs/flux-schnell', prompt: p, response_format:'b64_json'}],
-      ['fal', 'https://router.huggingface.co/fal-ai/fal-ai/flux/schnell', {prompt: p, num_inference_steps: 4}],
-      ['hf-inference', 'https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell', {inputs: p}],
-    ];
-    for (const rt of routes){
-      try { const r = await fetch(rt[1], {method:'POST', headers: H, body: JSON.stringify(rt[2])});
-        const ct = r.headers.get('content-type') || '';
-        if (r.ok && ct.indexOf('image/') === 0) return {bin: new Uint8Array(await r.arrayBuffer())};
-        const body = await r.text();
-        if (r.ok){ try { const bin = await bytesFromJson(JSON.parse(body)); if (bin) return {bin: bin}; } catch(e){} }
-        log.push(rt[0] + ':' + r.status + ':' + body.slice(0, 60));
-        if (r.status === 402) return {status: 402, body: log.join(' | ')};
-      } catch (e) { log.push(rt[0] + ':err:' + String(e).slice(0, 60)); }
-    }
-    return {status: 404, body: log.join(' | ')}; }},
   {id:'together', key:'TOGETHER_KEY', name:'Together AI', run: async function(env, p){
     const r = await fetch('https://api.together.xyz/v1/images/generations', {method:'POST', headers:{'Authorization':'Bearer '+env.TOGETHER_KEY,'content-type':'application/json'}, body: JSON.stringify({model:'black-forest-labs/FLUX.1-schnell-Free', prompt: p, width: 768, height: 960, steps: 4, n: 1, response_format:'b64_json'})});
     if (r.ok){ const bin = await bytesFromJson(await r.json()); if (bin) return {bin: bin}; } return {status: r.status, body: await r.text().catch(function(){ return ''; })}; }},
@@ -53,38 +34,50 @@ const PROVIDERS = [
     if (r.ok){ const bin = await bytesFromJson(await r.json()); if (bin) return {bin: bin}; } return {status: r.status, body: await r.text().catch(function(){ return ''; })}; }},
 ];
 // ── text fallbacks: when Cloudflare's daily AI is used up, other free AIs write the comments and DMs
+const GEM = 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', GROQ = 'https://api.groq.com/openai/v1/chat/completions';
+// tried in this order; providers alternate so one busy service can't eat the whole deadline
 const OAI = [
-  {id:'gemini', key:'GEMINI_KEY', vision:true, url:'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', models:['gemini-3.5-flash-lite','gemini-flash-lite-latest','gemini-3.5-flash','gemma-4-26b-a4b-it']},
-  {id:'hf', key:'HF_TOKEN', url:'https://router.huggingface.co/v1/chat/completions', models:['meta-llama/Llama-3.3-70B-Instruct','google/gemma-3-27b-it','Qwen/Qwen2.5-72B-Instruct','meta-llama/Llama-3.1-8B-Instruct']},
-  {id:'groq', key:'GROQ_KEY', url:'https://api.groq.com/openai/v1/chat/completions', models:['llama-3.3-70b-versatile','llama-3.1-8b-instant']},
-  {id:'cerebras', key:'CEREBRAS_KEY', url:'https://api.cerebras.ai/v1/chat/completions', models:['llama-3.3-70b','llama3.1-8b']},
-  {id:'openrouter', key:'OPENROUTER_KEY', url:'https://openrouter.ai/api/v1/chat/completions', models:['meta-llama/llama-3.3-70b-instruct:free','google/gemma-3-27b-it:free']},
-  {id:'mistral', key:'MISTRAL_KEY', url:'https://api.mistral.ai/v1/chat/completions', models:['mistral-small-latest']},
-  {id:'together', key:'TOGETHER_KEY', url:'https://api.together.xyz/v1/chat/completions', models:['meta-llama/Llama-3.3-70B-Instruct-Turbo-Free']},
-  {id:'pollinations', key:'POLLI_KEY', url:'https://gen.pollinations.ai/v1/chat/completions', models:['openai']},
-  {id:'pollinations-free', key:null, url:'https://text.pollinations.ai/openai', models:['openai']},
+  {id:'gemini', key:'GEMINI_KEY', vision:true, url:GEM, model:'gemini-3.5-flash-lite'},
+  {id:'groq', key:'GROQ_KEY', url:GROQ, model:'llama-3.3-70b-versatile'},
+  {id:'gemini', key:'GEMINI_KEY', vision:true, url:GEM, model:'gemma-4-31b-it'},
+  {id:'groq', key:'GROQ_KEY', url:GROQ, model:'llama-3.1-8b-instant'},
+  {id:'gemini', key:'GEMINI_KEY', vision:true, url:GEM, model:'gemma-4-26b-a4b-it'},
+  {id:'cerebras', key:'CEREBRAS_KEY', url:'https://api.cerebras.ai/v1/chat/completions', model:'llama-3.3-70b'},
+  {id:'openrouter', key:'OPENROUTER_KEY', url:'https://openrouter.ai/api/v1/chat/completions', model:'meta-llama/llama-3.3-70b-instruct:free'},
+  {id:'mistral', key:'MISTRAL_KEY', url:'https://api.mistral.ai/v1/chat/completions', model:'mistral-small-latest'},
+  {id:'gemini', key:'GEMINI_KEY', vision:true, url:GEM, model:'gemini-3-flash-preview'},
+  {id:'gemini', key:'GEMINI_KEY', vision:true, url:GEM, model:'gemini-3.5-flash'},
 ];
+function wait(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
 async function textFallback(env, messages, maxTok, withImgs){
-  const log = [];
+  const log = []; const start = Date.now(); const DEADLINE = 75000; maxTok = Math.max(maxTok || 0, 3000);
+  const dead = {};
   for (const pv of OAI){
+    if (Date.now() - start > DEADLINE - 5000){ log.push('deadline'); break; }
     if (pv.key && !env[pv.key]) continue;
-    if (await env.KV.get('tout:'+pv.id+':'+day())) continue;
-    for (const model of pv.models){
-      try {
-        const H = {'content-type':'application/json'}; if (pv.key) H.Authorization = 'Bearer ' + env[pv.key];
-        const ac = new AbortController(); const t = setTimeout(function(){ ac.abort(); }, 25000);
-        const r = await fetch(pv.url, {method:'POST', headers:H, signal: ac.signal, body: JSON.stringify({model: model, messages: (pv.vision && withImgs) ? withImgs(messages) : messages, max_tokens: maxTok, temperature: 0.9})});
-        clearTimeout(t);
-        const body = await r.text();
-        if (r.ok){ let text = ''; try { const j = JSON.parse(body); const m = j.choices && j.choices[0] && j.choices[0].message; text = (m && m.content) || ''; } catch(e){ text = body; }
-          text = String(text).replace(/<think>[\s\S]*?<\/think>/g, '').trim();
-          if (text){ await env.KV.put('last:txt', JSON.stringify({at: Date.now(), ok: pv.id + '/' + model, tried: log}), {expirationTtl: 2764800}); return {text: text, prov: pv.id}; } }
-        log.push(pv.id + '/' + model + ':' + r.status + ':' + body.slice(0, 80));
-        if (r.status === 401 || r.status === 402 || r.status === 403){ if (r.status === 402) await env.KV.put('tout:'+pv.id+':'+day(), '1', {expirationTtl: 172800}); break; }
-      } catch (e) { log.push(pv.id + '/' + model + ':err:' + String(e).slice(0, 60)); }
+    if (dead[pv.id] || await env.KV.get('tout:'+pv.id+':'+day())) continue;
+    { const model = pv.model;
+      let imgs = !!(pv.vision && withImgs);
+      for (let attempt = 0; attempt < 3; attempt++){
+        const left = DEADLINE - (Date.now() - start); if (left < 5000) break;
+        try {
+          const H = {'content-type':'application/json'}; if (pv.key) H.Authorization = 'Bearer ' + env[pv.key];
+          const r = await fetch(pv.url, {method:'POST', headers:H, signal: AbortSignal.timeout(Math.min(18000, left - 2000)), body: JSON.stringify({model: model, messages: imgs ? withImgs(messages) : messages, max_tokens: maxTok, temperature: 0.9})});
+          const body = await r.text();
+          if (r.ok){ let text = ''; try { const j = JSON.parse(body); const m = j.choices && j.choices[0] && j.choices[0].message; text = (m && m.content) || ''; } catch(e){ text = ''; }
+            text = String(text).replace(/<think>[\s\S]*?<\/think>/g, '').trim();
+            if (text){ await env.KV.put('last:txt', JSON.stringify({at: Date.now(), ok: pv.id + '/' + model, ms: Date.now() - start, tried: log}), {expirationTtl: 2764800}); return {text: text, prov: pv.id}; }
+            log.push(pv.id + '/' + model + ':empty'); break; }
+          log.push(pv.id + '/' + model + ':' + r.status + ':' + body.replace(/\s+/g, ' ').slice(0, 70));
+          if (r.status === 503 && attempt === 0){ await wait(1500); continue; }
+          if (r.status === 400 && imgs){ imgs = false; continue; }
+          if (r.status === 401 || r.status === 402 || r.status === 403){ dead[pv.id] = 1; if (r.status === 402) await env.KV.put('tout:'+pv.id+':'+day(), '1', {expirationTtl: 172800}); }
+          break;
+        } catch (e) { log.push(pv.id + '/' + model + ':err:' + String(e).slice(0, 50)); break; }
+      }
     }
   }
-  await env.KV.put('last:txt', JSON.stringify({at: Date.now(), ok: null, tried: log}), {expirationTtl: 2764800});
+  await env.KV.put('last:txtfail', JSON.stringify({at: Date.now(), ms: Date.now() - start, tried: log}), {expirationTtl: 2764800});
   return null;
 }
 // ── web lookup: Gemma 4 with Google Search (Gemini API) finds what's current about something the user mentions
@@ -108,10 +101,24 @@ async function webSearch(env, q){
   await env.KV.put('last:web', JSON.stringify({at: Date.now(), ok: null, err: lastErr, q: q.slice(0, 80)}), {expirationTtl: 2764800});
   return undefined;
 }
+async function tavilySearch(env, q){
+  let query = q;
+  if (env.GEMINI_KEY){ try {
+    const r = await fetch('https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', {method:'POST', signal: AbortSignal.timeout(8000), headers:{'Authorization':'Bearer '+env.GEMINI_KEY,'content-type':'application/json'}, body: JSON.stringify({model:'gemini-3.5-flash-lite', max_tokens: 80, temperature: 0, messages:[{role:'user', content:'Today is ' + day() + '. Turn this chat message into ONE short web search query (max 8 words) about the real thing it mentions (artist, song, album, game, show, movie, sport, team, event, product, celeb, news, trend). If it mentions nothing real to look up, reply exactly NONE. Reply with only the query.\nMessage: "' + q + '"'}]})});
+    if (r.ok){ const j = await r.json(); const t = String((j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content) || '').trim().replace(/^["'\x60]+|["'\x60]+$/g, '');
+      if (/^NONE\b/i.test(t)) return {facts: '', query: 'NONE'}; if (t && t.length < 140) query = t; }
+  } catch (e) {} }
+  const r = await fetch('https://api.tavily.com/search', {method:'POST', signal: AbortSignal.timeout(15000), headers:{'Authorization':'Bearer '+env.TAVILY_KEY,'content-type':'application/json'}, body: JSON.stringify({query: query, search_depth:'basic', include_answer:'basic', max_results: 5})});
+  if (!r.ok) throw new Error('tavily ' + r.status + ' ' + (await r.text()).slice(0, 100));
+  const j = await r.json(); const parts = [];
+  if (j.answer) parts.push('* ' + j.answer);
+  (j.results || []).slice(0, 3).forEach(function(x){ parts.push('* ' + (x.title || '') + ': ' + String(x.content || '').replace(/\s+/g, ' ').slice(0, 220)); });
+  return {facts: parts.join('\n').slice(0, 1500), query: query};
+}
 async function cfImage(env, ctx, p, steps){
   const cost = steps === 8 ? COST8 : COST4; if ((await used(env)) + cost > LIMIT) return null;
   try { const out = await env.AI.run(IMG, {prompt: p, steps: steps}); await addNow(env, cost); if (out && out.image) return b64(out.image); }
-  catch (e) { const m = String((e && e.message) || e); if (isQuota(m)) await env.KV.put('cf-out:'+day(), '1', {expirationTtl:172800}); else await env.KV.put('last:cf', JSON.stringify({at:Date.now(), status:0, body:m.slice(0,240)}), {expirationTtl:2764800}); }
+  catch (e) { const m = String((e && e.message) || e); if (isQuota(m)) await env.KV.put('cf-out:'+day(), '1', {expirationTtl:3600}); await env.KV.put('last:cf', JSON.stringify({at:Date.now(), quota: isQuota(m), body:m.slice(0,240)}), {expirationTtl:2764800}); }
   return null; }
 async function chain(env, ctx, prompt, steps){
   const p = prompt + SAFE;
@@ -137,9 +144,80 @@ async function fillPool(env, ctx, max){
   while (idx.length > 6000){ const old = idx.shift(); await env.KV.delete('pool:img:'+old.id); }
   await env.KV.put('pool:index', JSON.stringify(idx)); await env.KV.put('pool:queue', JSON.stringify(q.slice(0, 600)));
   return made; }
+// ── AI Horde: free crowdsourced image generation (async). Jobs are submitted from pool:queue and collected by the cron.
+const HORDE = 'https://aihorde.net/api/v2';
+const HNEG = 'cartoon, anime, illustration, painting, drawing, 3d render, cgi, doll, plastic skin, airbrushed, old, elderly, wrinkles, deformed, extra fingers, blurry, text, watermark, nsfw, nude';
+function hordeH(env){ return {'content-type':'application/json', 'apikey': env.HORDE_KEY || '0000000000', 'Client-Agent': 'mirage:1.0:private'}; }
+async function hordeModel(env){
+  const c = await env.KV.get('horde:model', 'json'); if (c && Date.now() - c.at < 3600000) return c.name ? c : null;
+  let pick = null, alt = null;
+  try {
+    const r = await fetch(HORDE + '/status/models?type=image', {headers: hordeH(env), signal: AbortSignal.timeout(15000)}); const list = await r.json();
+    const prefs = ['flux.1-schnell', 'juggernaut xl', 'realvis', 'albedobase xl', 'icbinp xl', 'icbinp', 'realistic vision', 'epicrealism', 'dreamshaper xl'];
+    for (const p of prefs){
+      const ms = list.filter(function(m){ return String(m.name).toLowerCase().indexOf(p) >= 0 && m.count > 0; }).sort(function(a, b){ return b.count - a.count; });
+      if (!ms.length) continue; const m = ms[0];
+      const cand = {name: m.name, flux: String(m.name).toLowerCase().indexOf('flux') >= 0, eta: m.eta || 0, count: m.count, queued: Math.round(m.queued || 0)};
+      if (cand.eta <= 1200){ pick = cand; break; } if (!alt) alt = cand;
+    }
+  } catch (e) {}
+  const chosen = pick || alt; await env.KV.put('horde:model', JSON.stringify(Object.assign({at: Date.now()}, chosen || {name: null})), {expirationTtl: 7200});
+  return chosen; }
+async function hordeSubmit(env, job, small){
+  const m = await hordeModel(env); if (!m) return {err: 'no model'};
+  const params = m.flux ? {sampler_name: 'k_euler', cfg_scale: 1, steps: 4} : {sampler_name: 'k_dpmpp_2m', karras: true, cfg_scale: 5, steps: small ? 20 : 26};
+  params.width = small ? 640 : 768; params.height = small ? 800 : 960; params.n = 1;
+  const body = {prompt: (job.p + SAFE).slice(0, 1600) + ' ### ' + HNEG, params: params, nsfw: false, censor_nsfw: true, trusted_workers: false, slow_workers: true, models: [m.name], r2: true, shared: false};
+  try {
+    const r = await fetch(HORDE + '/generate/async', {method: 'POST', headers: hordeH(env), body: JSON.stringify(body), signal: AbortSignal.timeout(20000)});
+    const t = await r.text(); let j = {}; try { j = JSON.parse(t); } catch (e) {}
+    if (r.ok && j.id) return {id: j.id, model: m.name};
+    return {err: r.status + ':' + (j.rc || '') + ':' + String(j.message || t).replace(/\s+/g, ' ').slice(0, 150), status: r.status};
+  } catch (e) { return {err: 'err:' + String(e).slice(0, 80)}; } }
+async function hordeTick(env, budgetMs){
+  const started = Date.now(); const log = [];
+  const pend = (await env.KV.get('horde:pending', 'json')) || []; const q = (await env.KV.get('pool:queue', 'json')) || [];
+  const idx = await poolIndex(env); const keep = []; let stored = 0, submitted = 0;
+  for (const pj of pend){
+    if (Date.now() - started > budgetMs){ keep.push(pj); continue; }
+    try {
+      const c = await (await fetch(HORDE + '/generate/check/' + pj.id, {headers: hordeH(env), signal: AbortSignal.timeout(15000)})).json();
+      const expired = !c.done && Date.now() - pj.at > 45 * 60000;
+      if (c.faulted || c.is_possible === false || expired || c.message){ log.push('drop:' + (c.faulted ? 'faulted' : c.is_possible === false ? 'impossible' : expired ? 'timeout' : String(c.message).slice(0, 40)));
+        if (!c.done) fetch(HORDE + '/generate/status/' + pj.id, {method: 'DELETE', headers: hordeH(env)}).catch(function(){});
+        if (pj.job && (pj.tries || 0) < 2){ pj.job.tries = (pj.tries || 0) + 1; q.push(pj.job); } continue; }
+      if (!c.done){ keep.push(pj); continue; }
+      const s = await (await fetch(HORDE + '/generate/status/' + pj.id, {headers: hordeH(env), signal: AbortSignal.timeout(20000)})).json();
+      const g = s.generations && s.generations[0];
+      if (!g || g.censored || !g.img){ log.push(g && g.censored ? 'censored' : 'empty'); continue; }
+      let bin = null, ct = 'image/webp';
+      if (String(g.img).indexOf('http') === 0){ const ir = await fetch(g.img, {signal: AbortSignal.timeout(20000)}); if (!ir.ok){ log.push('img:' + ir.status); continue; } ct = ir.headers.get('content-type') || ct; bin = await ir.arrayBuffer(); }
+      else bin = b64(g.img).buffer;
+      if (!bin || bin.byteLength < 3000){ log.push('tiny'); continue; }
+      const id = 'h' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+      await env.KV.put('pool:img:' + id, bin, {metadata: {pid: pj.job.pid, ct: ct}});
+      idx.push({id: id, pid: pj.job.pid, m: pj.job.m || '', d: (pj.job.d || '').slice(0, 160), at: Date.now(), by: 'horde'}); stored++;
+    } catch (e) { keep.push(pj); log.push('err:' + String(e).slice(0, 60)); }
+  }
+  const max = env.HORDE_KEY ? 8 : 3;
+  while (keep.length < max && q.length && Date.now() - started < budgetMs){
+    const job = q.shift(); let res = await hordeSubmit(env, job, false);
+    if (res.err && /kudos|upfront|size|resolution|steps|pixels/i.test(res.err)) res = await hordeSubmit(env, job, true);
+    if (res.id){ keep.push({id: res.id, at: Date.now(), job: job, tries: job.tries || 0, model: res.model}); submitted++; }
+    else { q.unshift(job); log.push('submit:' + res.err); break; }
+  }
+  if (stored){ while (idx.length > 6000){ const old = idx.shift(); await env.KV.delete('pool:img:' + old.id); } await env.KV.put('pool:index', JSON.stringify(idx)); }
+  await env.KV.put('horde:pending', JSON.stringify(keep)); await env.KV.put('pool:queue', JSON.stringify(q.slice(0, 600)));
+  const prev = (await env.KV.get('last:horde', 'json')) || {};
+  await env.KV.put('last:horde', JSON.stringify({at: Date.now(), pending: keep.length, stored: stored, submitted: submitted, total: (prev.total || 0) + stored, model: keep[0] && keep[0].model, log: log.slice(-6)}), {expirationTtl: 2764800});
+  return stored; }
 async function rss(u, n, tag){ const out=[]; try{ const r = await fetch(u, {headers:{'user-agent':'Mozilla/5.0 (mirage news)'}}); const x = await r.text(); const re = /<item>[\s\S]*?<title>([\s\S]*?)<\/title>/g; let m; while((m = re.exec(x)) && out.length < n){ const t = decode(m[1]).replace(/\s+-\s+[^-]{2,40}$/,''); if(t) out.push(tag ? t+' ('+tag+')' : t); } }catch(e){} return out; }
 export default {
-  async scheduled(event, env, ctx){ const h = new Date(event.scheduledTime || Date.now()).getUTCHours(); ctx.waitUntil(fillPool(env, ctx, h === 0 ? 60 : 30)); },
+  async scheduled(event, env, ctx){
+    const t = new Date(event.scheduledTime || Date.now()); const h = t.getUTCHours(), mi = t.getUTCMinutes(); const cron = String(event.cron || '');
+    // Cloudflare Flux: at 00:05 and 00:35 UTC (fresh day) and every 20 min at 21-23 UTC (leftover budget). AI Horde: every other 10-minute run.
+    const cf = cron.indexOf('*/10') !== 0 || (h >= 21 && mi % 20 < 10);
+    ctx.waitUntil(cf ? fillPool(env, ctx, h === 0 ? 60 : 30) : hordeTick(env, 240000)); },
   async fetch(req, env, ctx){
     const url = new URL(req.url); const path = url.pathname;
     if (req.method === 'OPTIONS') return new Response(null, {headers: CORS});
@@ -148,6 +226,8 @@ export default {
     if (!env.MIRAGE_KEY || key !== env.MIRAGE_KEY) return J({error:'unauthorized'}, 401);
     if (path === '/usage'){ const u = await used(env); const d = new Date(); const reset = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()+1);
       const provs = []; for (const pr of PROVIDERS){ provs.push({id: pr.id, name: pr.name, on: !!env[pr.key], out: !!(await env.KV.get('out:'+pr.id+':'+day())), last: await env.KV.get('last:'+pr.id, 'json')}); }
+      const lh = await env.KV.get('last:horde', 'json'); const hp = (await env.KV.get('horde:pending', 'json')) || [];
+      provs.push({id: 'horde', name: 'AI Horde', on: true, out: false, last: lh, pending: hp.length, txt: lh ? (lh.total || 0) + ' made, ' + hp.length + ' in progress' + (env.HORDE_KEY ? '' : ' (no account: slow queue)') : 'starting'});
       const idx = await poolIndex(env); const q = (await env.KV.get('pool:queue', 'json')) || [];
       return J({used:Math.round(u), limit:LIMIT, left:Math.max(0, Math.round(LIMIT-u)), resetAt:reset, providers: provs, pool: idx.length, queue: q.length, cost:{normal:COST4, sharp:COST8}, hf: !!env.HF_TOKEN}); }
     if (path === '/news'){
@@ -169,14 +249,17 @@ export default {
       const q = ((await env.KV.get('pool:queue', 'json')) || []).concat(add2).slice(-600); await env.KV.put('pool:queue', JSON.stringify(q));
       return J({queue: q.length}); }
     if (path === '/pool'){ const since = parseInt(url.searchParams.get('since') || '0', 10); const idx = await poolIndex(env); return J({items: idx.filter(function(x){ return x.at > since; }).slice(-800)}); }
-    if (path === '/pool/img'){ const id = url.searchParams.get('id') || ''; const v = await env.KV.get('pool:img:'+id, 'arrayBuffer'); if (!v) return J({error:'not found'}, 404);
-      return new Response(v, {headers: Object.assign({'content-type':'image/jpeg','cache-control':'private, max-age=31536000'}, CORS)}); }
+    if (path === '/pool/img'){ const id = url.searchParams.get('id') || ''; const v = await env.KV.getWithMetadata('pool:img:'+id, 'arrayBuffer'); if (!v || !v.value) return J({error:'not found'}, 404);
+      return new Response(v.value, {headers: Object.assign({'content-type': (v.metadata && v.metadata.ct) || 'image/jpeg','cache-control':'private, max-age=31536000'}, CORS)}); }
     if (path === '/search' && req.method === 'POST'){
       let b; try { b = await req.json(); } catch(e) { return J({error:'bad json'}, 400); }
-      const q = String((b && b.q) || '').slice(0, 600).trim(); if (!q || !env.GEMINI_KEY) return J({facts: null});
+      const q = String((b && b.q) || '').slice(0, 600).trim(); if (!q || !(env.GEMINI_KEY || env.TAVILY_KEY)) return J({facts: null});
       const ck = 'web:' + (await sha(q.toLowerCase())); const hit = await env.KV.get(ck);
       if (hit !== null) return J({facts: hit || null, cached: true});
-      const facts = await webSearch(env, q);
+      let facts;
+      if (env.TAVILY_KEY){ const t0 = Date.now(); try { const tv = await tavilySearch(env, q); facts = tv.facts; await env.KV.put('last:web', JSON.stringify({at: Date.now(), ok: 'tavily', ms: Date.now() - t0, query: tv.query, q: q.slice(0, 80)}), {expirationTtl: 2764800}); }
+        catch (e) { await env.KV.put('last:webfail', JSON.stringify({at: Date.now(), err: String(e).slice(0, 160), q: q.slice(0, 80)}), {expirationTtl: 2764800}); } }
+      if (facts === undefined && env.GEMINI_KEY) facts = await webSearch(env, q);
       if (facts !== undefined) ctx.waitUntil(env.KV.put(ck, facts || '', {expirationTtl: 21600}));
       return J({facts: facts || null});
     }
@@ -191,7 +274,7 @@ export default {
       if (smart) params.reasoning_effort = 'low'; else params.chat_template_kwargs = {enable_thinking: false};
       const withImgs = function(ms){ if (!imgs.length) return ms; const c = ms.slice(); const last = c[c.length-1]; c[c.length-1] = {role: last.role, content: [{type:'text', text: last.content}].concat(imgs.map(function(u){ return {type:'image_url', image_url:{url:u}}; }))}; return c; };
       const run = function(ms, stream){ return env.AI.run(FAST, Object.assign({}, params, {messages: ms, stream: !!stream})); };
-      const fallback = async function(){ const r = await textFallback(env, messages, smart ? 2000 : Math.min(1500, b.max_tokens || 1100), withImgs); return r ? J({text: r.text, via: r.prov}) : J({limit:true}, 429); };
+      const fallback = async function(){ const r = await textFallback(env, messages, 3000, withImgs); return r ? J({text: r.text, via: r.prov}) : J({limit:true}, 429); };
       if (b.fb === 1 || await env.KV.get('cf-out:'+day())) return fallback();
       try {
         if (b.stream){ let s; try { s = await run(withImgs(messages), true); } catch(e){ if (!imgs.length) throw e; s = await run(messages, true); } add(env, ctx, est); return new Response(s, {headers: Object.assign({'content-type':'text/event-stream','cache-control':'no-cache'}, CORS)}); }
@@ -199,7 +282,7 @@ export default {
         const n = out && out.usage && out.usage.neurons; add(env, ctx, n || est);
         const msg = out && out.choices && out.choices[0] && out.choices[0].message; const text = (msg && msg.content) || (out && out.response) || '';
         return J({text: text, neurons: n || null});
-      } catch (e) { const m = String((e && e.message) || e); if (isQuota(m)) ctx.waitUntil(env.KV.put('cf-out:'+day(), '1', {expirationTtl:172800})); return fallback(); }
+      } catch (e) { const m = String((e && e.message) || e); if (isQuota(m)) ctx.waitUntil(env.KV.put('cf-out:'+day(), '1', {expirationTtl:3600})); return fallback(); }
     }
     return J({error:'not found'}, 404);
   }
