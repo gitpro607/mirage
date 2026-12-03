@@ -1,0 +1,401 @@
+[
+  {
+    "id": "f01",
+    "gender": "f",
+    "age": 24,
+    "look": "Shoulder-length choppy dark-brown hair with wispy side bangs, grey-green eyes, tiny stud earrings, soft closed-mouth smile, blurred grey-green outdoor background",
+    "variants": [
+      "f01b",
+      "f01c"
+    ]
+  },
+  {
+    "id": "f02",
+    "gender": "m",
+    "age": 24,
+    "look": "Short tousled dark-brown hair, light stubble, lips slightly parted, serious straight-on look, dark green-black blurred background",
+    "variants": [
+      "f02b",
+      "f02c"
+    ]
+  },
+  {
+    "id": "f03",
+    "gender": "f",
+    "age": 28,
+    "look": "Long wavy light-brown hair, blue-grey eyes, big toothy smile, blurred green foliage background",
+    "variants": [
+      "f03b",
+      "f03c"
+    ]
+  },
+  {
+    "id": "f04",
+    "gender": "m",
+    "age": 50,
+    "look": "Salt-and-pepper hair, dark rectangular glasses, greying moustache and goatee, broad grin, red background",
+    "variants": [
+      "f04b",
+      "f04c"
+    ]
+  },
+  {
+    "id": "f05",
+    "gender": "f",
+    "age": 24,
+    "look": "Long straight auburn-brown hair with side part, pink lipstick, gentle closed-lip smile, plain light-grey background",
+    "variants": [
+      "f05b",
+      "f05c"
+    ]
+  },
+  {
+    "id": "f06",
+    "gender": "m",
+    "age": 31,
+    "look": "Close-cropped black hair, full short black beard, calm smile, dark jacket, muted grey-blue background",
+    "variants": [
+      "f06b",
+      "f06c"
+    ]
+  },
+  {
+    "id": "f07",
+    "gender": "f",
+    "age": 28,
+    "look": "Long straight black hair, wide bright toothy smile, plain beige background",
+    "variants": [
+      "f07b",
+      "f07c"
+    ]
+  },
+  {
+    "id": "f08",
+    "gender": "m",
+    "age": 30,
+    "look": "Curly receding light-brown hair, thin moustache, blue eyes, easy smile, blue shirt, dark brown wooden background",
+    "variants": [
+      "f08b",
+      "f08c"
+    ]
+  },
+  {
+    "id": "f09",
+    "gender": "f",
+    "age": 27,
+    "look": "Curly shoulder-length brown hair, black rectangular glasses, freckles, cheerful toothy smile, blurred grey background",
+    "variants": [
+      "f09b",
+      "f09c"
+    ]
+  },
+  {
+    "id": "f10",
+    "gender": "m",
+    "age": 28,
+    "look": "Short dark buzz cut, clean-shaven, wide toothy smile, pale grey wall with a red blur on the right",
+    "variants": [
+      "f10b",
+      "f10c"
+    ]
+  },
+  {
+    "id": "f11",
+    "gender": "f",
+    "age": 33,
+    "look": "Shoulder-length auburn hair, dangling silver earrings, bright smile, dark chocolate-brown background",
+    "variants": [
+      "f11b",
+      "f11c"
+    ]
+  },
+  {
+    "id": "f12",
+    "gender": "m",
+    "age": 32,
+    "look": "Curly black hair, thin wire-rim glasses, full dark beard, big laughing smile, warm beige background",
+    "variants": [
+      "f12b",
+      "f12c"
+    ]
+  },
+  {
+    "id": "f13",
+    "gender": "f",
+    "age": 26,
+    "look": "Long straight black hair parted to one side, friendly toothy smile, plain off-white background",
+    "variants": [
+      "f13b",
+      "f13c"
+    ]
+  },
+  {
+    "id": "f14",
+    "gender": "m",
+    "age": 32,
+    "look": "Tousled brown hair, full reddish-brown beard, broad smile, solid lavender-purple background",
+    "variants": [
+      "f14b",
+      "f14c"
+    ]
+  },
+  {
+    "id": "f15",
+    "gender": "f",
+    "age": 28,
+    "look": "Dark hair pulled back with loose curly strands, small stud earrings, soft closed-mouth smile, pink top, blurred indoor background",
+    "variants": [
+      "f15b",
+      "f15c"
+    ]
+  },
+  {
+    "id": "f16",
+    "gender": "m",
+    "age": 30,
+    "look": "Wavy brown hair, clean-shaven, warm open smile, plain light-grey background",
+    "variants": [
+      "f16b",
+      "f16c"
+    ]
+  },
+  {
+    "id": "f17",
+    "gender": "f",
+    "age": 25,
+    "look": "Long black hair, bold winged eye makeup, pink lipstick, big toothy smile, red hooded scarf, dark navy textured background",
+    "variants": [
+      "f17b",
+      "f17c"
+    ]
+  },
+  {
+    "id": "f18",
+    "gender": "m",
+    "age": 33,
+    "look": "Light-brown hair, thin rectangular metal glasses, light stubble, half smile, slate blue-grey background",
+    "variants": [
+      "f18b",
+      "f18c"
+    ]
+  },
+  {
+    "id": "f19",
+    "gender": "f",
+    "age": 32,
+    "look": "Long dark-brown hair swept to one side, small earrings, wide toothy smile, light grey background",
+    "variants": [
+      "f19b",
+      "f19c"
+    ]
+  },
+  {
+    "id": "f20",
+    "gender": "m",
+    "age": 28,
+    "look": "Short black hair, light stubble, relaxed closed-mouth smile, teal T-shirt, sandy beige and teal background",
+    "variants": [
+      "f20b",
+      "f20c"
+    ]
+  },
+  {
+    "id": "f21",
+    "gender": "f",
+    "age": 35,
+    "look": "Big curly strawberry-blonde hair, light eyes, open smile, blurred grey indoor background",
+    "variants": [
+      "f21b",
+      "f21c"
+    ]
+  },
+  {
+    "id": "f22",
+    "gender": "m",
+    "age": 26,
+    "look": "Short high-top black hair, thin moustache, huge toothy grin, pale blue and dark-red blurred background",
+    "variants": [
+      "f22b",
+      "f22c"
+    ]
+  },
+  {
+    "id": "f23",
+    "gender": "f",
+    "age": 30,
+    "look": "Auburn chin-length bob, defined brows, mauve lipstick, serious neutral expression, dark background",
+    "variants": [
+      "f23b",
+      "f23c"
+    ]
+  },
+  {
+    "id": "f24",
+    "gender": "m",
+    "age": 35,
+    "look": "Short dark hair, clean-shaven, sly closed-mouth smile, dim amber bokeh background with warm lights",
+    "variants": [
+      "f24b"
+    ]
+  },
+  {
+    "id": "f25",
+    "gender": "f",
+    "age": 27,
+    "look": "Wavy dark-brown hair with heavy blunt bangs, dark red lipstick, neutral expression, muted purple-grey background",
+    "variants": [
+      "f25b",
+      "f25c"
+    ]
+  },
+  {
+    "id": "f26",
+    "gender": "m",
+    "age": 40,
+    "look": "Short cropped black hair, clean-shaven, broad smile, head slightly tilted, white collar, brown background",
+    "variants": [
+      "f26b",
+      "f26c"
+    ]
+  },
+  {
+    "id": "f27",
+    "gender": "f",
+    "age": 28,
+    "look": "Long straight blonde hair, light eyes, broad toothy smile, pale blue-grey background",
+    "variants": [
+      "f27b",
+      "f27c"
+    ]
+  },
+  {
+    "id": "f28",
+    "gender": "m",
+    "age": 33,
+    "look": "Messy layered black hair with bangs, clean-shaven, subtle smile, leafy green garden background",
+    "variants": [
+      "f28b",
+      "f28c"
+    ]
+  },
+  {
+    "id": "f29",
+    "gender": "f",
+    "age": 30,
+    "look": "Voluminous dark-auburn curly hair, freckles, relaxed closed-mouth smile, warm brown background",
+    "variants": [
+      "f29b",
+      "f29c"
+    ]
+  },
+  {
+    "id": "f30",
+    "gender": "m",
+    "age": 30,
+    "look": "Short dark hair, black rectangular glasses, light stubble, suit and white shirt, slight smile, grey background",
+    "variants": [
+      "f30b",
+      "f30c"
+    ]
+  },
+  {
+    "id": "f31",
+    "gender": "f",
+    "age": 45,
+    "look": "Greying hair slicked back, warm toothy smile, light grey background",
+    "variants": [
+      "f31b",
+      "f31c"
+    ]
+  },
+  {
+    "id": "f32",
+    "gender": "m",
+    "age": 34,
+    "look": "Neat short black hair, light stubble, calm closed-mouth expression, navy top, dark indoor background",
+    "variants": [
+      "f32b",
+      "f32c"
+    ]
+  },
+  {
+    "id": "f33",
+    "gender": "f",
+    "age": 47,
+    "look": "Dark hair pulled back, silver wire-rim glasses, pearl drop earrings, big laughing smile, bright white background",
+    "variants": [
+      "f33b",
+      "f33c"
+    ]
+  },
+  {
+    "id": "f34",
+    "gender": "m",
+    "age": 28,
+    "look": "Side-swept brown hair, clean-shaven, friendly toothy smile, plain white background",
+    "variants": [
+      "f34b",
+      "f34c"
+    ]
+  },
+  {
+    "id": "f35",
+    "gender": "f",
+    "age": 30,
+    "look": "Shoulder-length dark-brown hair, rectangular glasses, pearl drop earrings, toothy smile, blurred green background",
+    "variants": [
+      "f35b",
+      "f35c"
+    ]
+  },
+  {
+    "id": "f36",
+    "gender": "m",
+    "age": 45,
+    "look": "Thick black hair, rimless rectangular glasses, smiling mid-sentence, dark suit, light beige background",
+    "variants": [
+      "f36b",
+      "f36c"
+    ]
+  },
+  {
+    "id": "f37",
+    "gender": "f",
+    "age": 27,
+    "look": "Long straight black hair with centre part, small stud earrings, gentle smile, blurred blue-grey background",
+    "variants": [
+      "f37b",
+      "f37c"
+    ]
+  },
+  {
+    "id": "f38",
+    "gender": "m",
+    "age": 35,
+    "look": "Short dark hair, clean-shaven, warm toothy smile, head slightly turned, dark brown background",
+    "variants": [
+      "f38b",
+      "f38c"
+    ]
+  },
+  {
+    "id": "f39",
+    "gender": "f",
+    "age": 38,
+    "look": "Long dark-brown hair, small dangling earrings, wide toothy smile, blurred sunny green-and-beige background",
+    "variants": [
+      "f39b",
+      "f39c"
+    ]
+  },
+  {
+    "id": "f40",
+    "gender": "m",
+    "age": 38,
+    "look": "Tousled greying light-brown hair, short stubble beard, wide smile, grey zip-up top, dark red-brown background",
+    "variants": [
+      "f40b",
+      "f40c"
+    ]
+  }
+]
