@@ -232,7 +232,15 @@ const Horde = {
           if(res || now() - pj.at > 2*3600000) d.jobs = d.jobs.filter(x => x !== pj);
         }catch(e){}
       }
-      const want = 3 - d.jobs.length;
+      // jobs Horde refused because we were too quick (2 per second): send them again now, slowly
+      for(const rj of (d.retry || []).splice(0)){
+        if(now() - rj.at > 90*60000){ await this.done(rj.lid, {fail: 'ratelimit'}); continue; }
+        try{ const sr = await fetch(HORDE_API + '/generate/async', {method:'POST', headers:{'content-type':'application/json', 'apikey': rj.key, 'Client-Agent': 'mirage:1.0:private'}, body: JSON.stringify({prompt: rj.prompt, params: rj.params, models: [rj.model], nsfw: false, censor_nsfw: true, r2: true, shared: false, trusted_workers: false, slow_workers: true})});
+          const sj = await sr.json().catch(() => ({}));
+          if(sj.id) d.jobs.push({id: sj.id, lid: rj.lid, key: rj.key, at: now()}); else (d.retry ||= []).push(rj);
+        }catch(e){ (d.retry ||= []).push(rj); }
+        await sleep(1200); }
+      const want = 3 - d.jobs.length - (d.retry || []).length;
       if(want > 0){
         const r = await fetch(API + '/horde/jobs', {method:'POST', headers:{'content-type':'application/json','x-mirage-key':CFG.key}, body: JSON.stringify({n: want})});
         const j = r.ok ? await r.json() : null;
@@ -243,15 +251,17 @@ const Horde = {
             let sr = await fetch(HORDE_API + '/generate/async', {method:'POST', headers: H, body: body(j.params)}); let sj = await sr.json().catch(() => ({}));
             if(!sj.id && /kudos|upfront|size|resolution|steps|pixels/i.test(String(sj.message||''))){ sr = await fetch(HORDE_API + '/generate/async', {method:'POST', headers: H, body: body(j.small)}); sj = await sr.json().catch(() => ({})); }
             if(sj.id) d.jobs.push({id: sj.id, lid: jb.lid, key: j.key, at: now()});
+            else if(sr.status === 429) d.retry = (d.retry || []).concat({lid: jb.lid, prompt: jb.prompt, key: j.key, model: j.model, params: j.params, at: now()}).slice(-6);
             else await this.done(jb.lid, {fail: 'submit ' + sr.status + ' ' + String(sj.rc || sj.message || '').slice(0, 30)});
           }catch(e){ await this.done(jb.lid, {fail: 'network'}); }
+          await sleep(1200);
         }
       }
       this.save();
-      if(got) await Pool.sync().then(() => Pool.avatars());
+      if(got){ await Pool.sync().then(() => Pool.avatars()); UI.pill(got > 1 ? got + ' new AI photos ready' : 'New AI photo ready'); }
     }catch(e){}
     this.busy = false; },
-  start(){ setTimeout(() => this.tick(), 20000); setInterval(() => this.tick(), 60000); },
+  start(){ const loop = async () => { await this.tick(); setTimeout(loop, this.st().jobs.length ? 30000 : 60000); }; setTimeout(loop, 5000); },
 };
 async function genSrc(img, mode){
   const idx = PhotoGen.idx(), key = genKey(img);
@@ -322,7 +332,7 @@ openSettings = function(){
       sc.append(h('div',{class:'grouphd'},'AI people & photos'),
         h('div',{class:'settingsrow'}, h('div',{style:{flex:1,minWidth:0}}, h('div',null,'Free AI left today'), h('div',{class:'small'}, usage ? `${pct}% left · about ${Math.floor(usage.left/(S.settings.photoQ==='sharp'?175:110))} photos · resets at 1:00` : (CFG.key ? 'Checking…' : 'No key yet')), usage ? h('div',{class:'vibe',style:{marginTop:'8px',padding:'0',background:'none'}}, h('div',{class:'bar'},h('i',{style:{width:pct+'%'}}))) : null)),
         h('div',{class:'settingsrow'}, h('div',null,h('div',null,'Speed'),h('div',{class:'small'},'Smart thinks first: a bit better, slower, uses more of the daily budget.')), seg([['quick','Fast'],['default','Smart']], AI.tier(), v=>{ S.settings.tier=v; saveS(); })),
-        h('div',{class:'settingsrow'}, h('div',null,h('div',null,'Photo pool'),h('div',{class:'small'}, usage ? `${usage.pool||0} photos on your server, ${usage.queue||0} waiting. Every night the server turns leftover free budget into new photos, so the pool keeps growing.` : '…'))),
+        h('div',{class:'settingsrow'}, h('div',null,h('div',null,'Photo pool'),h('div',{class:'small'}, usage ? `${usage.pool||0} photos on your server, ${usage.queue||0} waiting. ${Horde.st().jobs.length} being made at AI Horde right now (only while the app is open).` : '…'))),
         h('div',{class:'settingsrow'}, h('div',{style:{flex:1,minWidth:0}},h('div',null,'Photo providers'),h('div',{class:'small'}, 'Cloudflare makes photos live. AI Horde (free) makes photos for the pool while the app is open.'), ...(usage && usage.providers ? [h('div',{class:'small',style:{marginTop:'6px',lineHeight:'1.6'}}, ['Cloudflare: ' + (usage.left > 0 ? 'on' : 'used up (retries every hour)')].concat(usage.providers.map(p => p.name + ': ' + (p.txt || (!p.on ? 'no key' : p.out ? 'used up today' : (p.last && p.last.status && p.last.status !== 200 ? 'error ' + p.last.status : 'on'))))).join(' · '))] : []))),
         h('div',{class:'settingsrow',hidden:true}, h('div',null,h('div',null,'Backup photos'),h('div',{class:'small'}, !usage ? '…' : usage.hf === true ? 'Hugging Face is on: when today\'s photos run out, it makes extra ones (a few dozen a month).' : usage.hf === 'out' ? 'Hugging Face credits are used up this month.' : 'Off. No backup provider connected.'))),
         h('div',{class:'settingsrow'}, h('div',null,h('div',null,'Photo quality'),h('div',{class:'small'},'Normal: about 80 photos a day. Sharp: more detail, about 50.')), seg([['normal','Normal'],['sharp','Sharp']], S.settings.photoQ==='sharp'?'sharp':'normal', v=>{ S.settings.photoQ=v; saveS(); })),

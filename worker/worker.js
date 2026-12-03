@@ -158,7 +158,8 @@ async function hordeModel(env){
       const ms = list.filter(function(m){ return String(m.name).toLowerCase().indexOf(p) >= 0 && m.count > 0; }).sort(function(a, b){ return b.count - a.count; });
       if (!ms.length) continue; const m = ms[0];
       const cand = {name: m.name, flux: String(m.name).toLowerCase().indexOf('flux') >= 0, eta: m.eta || 0, count: m.count, queued: Math.round(m.queued || 0)};
-      if (cand.eta <= 1200){ pick = cand; break; } if (!alt) alt = cand;
+      // a huge queue (counted in megapixel-steps) means new accounts with no kudos wait a long time
+      if (cand.eta <= 1200 && cand.queued < 50000000){ pick = cand; break; } if (!alt || cand.queued < alt.queued) alt = cand;
     }
   } catch (e) {}
   const chosen = pick || alt; await env.KV.put('horde:model', JSON.stringify(Object.assign({at: Date.now()}, chosen || {name: null})), {expirationTtl: 7200});
@@ -179,9 +180,9 @@ async function hordeKeep(env, idx, job, src){
 async function hordeLog(env, add){ const prev = (await env.KV.get('last:horde', 'json')) || {};
   const o = Object.assign({}, prev, add, {at: Date.now(), total: (prev.total || 0) + (add.stored || 0), log: (prev.log || []).concat(add.log || []).slice(-6)});
   await env.KV.put('last:horde', JSON.stringify(o), {expirationTtl: 2764800}); }
-// Jobs lent to the phone come back to the queue after 2 hours if the phone never reports back
+// Jobs lent to the phone come back to the queue after 45 minutes if the phone never reports back
 async function hordeUnlend(env, q){ const lent = (await env.KV.get('horde:lent', 'json')) || []; const keep = [];
-  for (const l of lent){ if (Date.now() - l.at > 7200000){ if ((l.job.tries || 0) < 2) q.push(l.job); } else keep.push(l); }
+  for (const l of lent){ if (Date.now() - l.at > 2700000){ if ((l.job.tries || 0) < 2) q.push(l.job); } else keep.push(l); }
   if (keep.length !== lent.length) await env.KV.put('horde:lent', JSON.stringify(keep)); return keep; }
 async function hordeSubmit(env, job, small){
   const m = await hordeModel(env); if (!m) return {err: 'no model'};
