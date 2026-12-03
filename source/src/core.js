@@ -43,6 +43,10 @@ function shuffle(a){ for(let i=a.length-1;i>0;i--){ const j=Math.floor(Math.rand
 function hash(s){ let x=2166136261; for(let i=0;i<s.length;i++){ x^=s.charCodeAt(i); x=Math.imul(x,16777619); } return x>>>0; }
 const uid = (p='') => p + Math.random().toString(36).slice(2,9) + Date.now().toString(36).slice(-3);
 const sleep = ms => new Promise(r=>setTimeout(r,ms));
+// Reuse DOM nodes between re-renders (keyed by content), so avatars and photos aren't rebuilt and nothing flickers
+function nodeCache(){ let old = new Map(), cur = new Map(); const seen = {};
+  return { get(key, make){ const n0 = (seen[key] = (seen[key]||0) + 1); const k = key + '#' + n0; let n = old.get(k); if(!n){ n = make(); if(n && n.classList){ n.classList.add('fresh'); setTimeout(() => n.classList.remove('fresh'), 500); } } cur.set(k, n); return n; },
+    done(){ old = cur; cur = new Map(); for(const k in seen) delete seen[k]; } }; }
 function fmtN(n){ n = Math.max(0, Math.round(n)); if(n < 10000) return n.toLocaleString('en-US'); if(n < 1e6) return (n/1000).toFixed(n<1e5?1:0).replace(/\.0$/,'') + 'K'; return (n/1e6).toFixed(1).replace(/\.0$/,'') + 'M'; }
 function ago(ts){ const s = Math.max(0,(now()-ts)/1000); if(s<45) return 'now'; if(s<3600) return Math.max(1,Math.round(s/60))+'m'; if(s<86400) return Math.round(s/3600)+'h'; if(s<604800) return Math.round(s/86400)+'d'; return Math.round(s/604800)+'w'; }
 function agoLong(ts){ const s = Math.max(0,(now()-ts)/1000); if(s<60) return 'just now'; if(s<3600){ const m=Math.round(s/60); return m+'m ago'; } if(s<86400){ return Math.round(s/3600)+'h ago'; } const d=Math.round(s/86400); return d<7 ? d+'d ago' : Math.round(d/7)+'w ago'; }

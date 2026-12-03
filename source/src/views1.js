@@ -159,8 +159,8 @@ function openComments(post){
   UI.sheet((sh, close, rec) => {
     UI.sheetPost = post;
     sh.append(h('h2',null,'Comments'));
-    const scroll = h('div',{class:'scroll'}); const list = h('div',{class:'clist'}); scroll.append(list); sh.append(scroll);
-    const status = h('div',{class:'aistatus'}); const expanded = new Set(); let replyTo = null, generating = false;
+    const scroll = h('div',{class:'scroll'}); const listEl = h('div',{class:'clist'}); scroll.append(listEl); sh.append(scroll);
+    const status = h('div',{class:'aistatus'}); const expanded = new Set(); let replyTo = null, generating = false; const rows = nodeCache();
     const input = h('input',{type:'text',id:'cmt-input',placeholder:'Add a comment…',maxlength:'300',autocomplete:'off',enterkeyhint:'send'});
     const sendB = h('button',{class:'send',disabled:true},'Post');
     const rt = h('div',{class:'replyingto',hidden:true});
@@ -178,17 +178,19 @@ function openComments(post){
         h('div',{class:'row'}, h('button',{onclick:()=>setReply(parent||c, c.u)},'Reply')));
       return h('div',{class:'cm'+(c.mine?' mine':'')}, avB, body, heart); }
     function render(){
-      const keep = scroll.scrollTop; list.textContent='';
+      const keep = scroll.scrollTop; const out = []; const list = {append: (...n) => out.push(...n)};
+      const crow = (c, parent) => rows.get((parent ? parent.u + '>' : '') + c.u + '|' + c.t + '|' + (c.l||0) + '|' + (c.lk?1:0) + '|' + (c.mine?1:0) + '|' + ago(c.at), () => row(c, parent));
       const tops = post.by==='me' ? visibleComments(post) : (post.com||[]);
       if(!tops.length && generating){ for(let i=0;i<5;i++) list.append(h('div',{class:'skel'},h('div',{class:'c'}),h('div',{style:{flex:1}},h('div',{class:'l',style:{width:'30%'}}),h('div',{class:'l',style:{width:(50+i*9)+'%'}})))); }
       else if(!tops.length){ list.append(h('div',{class:'empty',style:{padding:'40px 10px'}}, h('h3',null,'No comments yet'), h('div',null,'Start the conversation.'))); }
-      tops.forEach(c=>{ list.append(row(c)); const reps = (c.rep||[]).filter(r=>r.at<=now());
-        if(reps.length){ if(reps.length<=2 || expanded.has(c.id)){ const rw=h('div',{class:'replies'}); reps.forEach(r=>rw.append(row(r,c))); list.append(rw); if(reps.length>2) list.append(h('button',{class:'togglereplies',onclick:()=>{ expanded.delete(c.id); render(); }},'Hide replies')); }
+      tops.forEach(c=>{ list.append(crow(c)); const reps = (c.rep||[]).filter(r=>r.at<=now());
+        if(reps.length){ if(reps.length<=2 || expanded.has(c.id)){ const rw=h('div',{class:'replies'}); reps.forEach(r=>rw.append(crow(r,c))); list.append(rw); if(reps.length>2) list.append(h('button',{class:'togglereplies',onclick:()=>{ expanded.delete(c.id); render(); }},'Hide replies')); }
           else list.append(h('button',{class:'togglereplies',onclick:()=>{ expanded.add(c.id); render(); }},`View ${reps.length} replies`)); } });
       if(generating && tops.length) list.append(h('div',{class:'loadmore'},h('div',{class:'typingdots'},h('i'),h('i'),h('i'))));
       const total = countAll(tops); const canMore = !generating && post.by!=='me' && (post.more||0)<4 && commentCount(post) > total+3;
       if(canMore) list.append(h('button',{class:'loadmore',onclick:loadMore},'+ Load more comments'));
       if(!AI.ok) list.append(h('div',{class:'aistatus'},'The AI people are off: these are default comments.'));
+      listEl.replaceChildren(...out); rows.done();
       scroll.scrollTop = keep; }
     function persist(){ if(post.by==='me') savePost(post); else saveFeed(); }
     async function gen(more){ generating = true; render(); let pending=false; await generateComments(post, ()=>{ if(!pending){ pending=true; requestAnimationFrame(()=>{ pending=false; render(); }); } }, more); generating=false; render(); persist(); UI.liveUpdate(); }

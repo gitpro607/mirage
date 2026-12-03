@@ -194,18 +194,20 @@ function openChat(pid){
       if(m.kind==='post'){ const box = h('button',{class:'sharedpost'+(m.from==='them'?' them':''),onclick:()=>{ const pp=findPost(m.ref.id); if(pp) openPost(pp); }}, h('div',{class:'sp-hd'}, avatar(personOf(m.ref.u),24), m.ref.u)); if(m.ref.img){ postImgSrc({img:m.ref.img}).then(src=>{ if(src) box.insertBefore(h('img',{src,alt:''}), box.children[1]||null); }); } box.append(h('div',{class:'sp-cap'},m.ref.cap||'')); return box; }
       const b = h('div',{class:'msg '+(m.from==='me'?'me':'them')+(cont?' cont':'')+(m.react?' hasreact':'')}, m.kind==='story'?h('div',{class:'small',style:{marginBottom:'3px'}},'Replied to their story: '+m.ref.st):null, m.t);
       if(m.react) b.append(h('span',{class:'react'},m.react)); return b; }
+    const bubbles = nodeCache();
     function render(stick){
       const atBottom = sc.scrollHeight - sc.scrollTop - sc.clientHeight < 120;
-      msgs.textContent=''; const list = visibleMsgs(pid); let prev = null;
-      list.forEach((m,i)=>{ if(divider && m.id===divider) msgs.append(h('div',{class:'newdiv'},h('span',null,'New messages')));
-        if(!prev || m.at-prev.at > 20*60000) msgs.append(h('div',{class:'msgtime'},clock(m.at)));
+      const out = []; const add = (...n) => out.push(...n); const list = visibleMsgs(pid); let prev = null;
+      list.forEach((m,i)=>{ if(divider && m.id===divider) add(h('div',{class:'newdiv'},h('span',null,'New messages')));
+        if(!prev || m.at-prev.at > 20*60000) add(h('div',{class:'msgtime'},clock(m.at)));
         const next = list[i+1]; const cont = prev && prev.from===m.from && m.at-prev.at < 20*60000; const lastOfGroup = !next || next.from!==m.from || next.at-m.at>20*60000;
-        const el = bubble(m, cont);
-        if(m.from==='them') msgs.append(h('div',{class:'msgrow'}, lastOfGroup?avatar(who,28):h('div',{class:'spacer'}), el)); else msgs.append(el);
+        const key = (m.id||'') + '|' + m.from + '|' + (m.kind||'') + '|' + (m.t||'') + '|' + (m.react||'') + '|' + (cont?1:0) + '|' + (lastOfGroup?1:0) + '|' + (m.img ? JSON.stringify(m.img).slice(0,80) : '');
+        add(bubbles.get(key, () => { const el = bubble(m, cont); return m.from==='them' ? h('div',{class:'msgrow'}, lastOfGroup?avatar(who,28):h('div',{class:'spacer'}), el) : el; }));
         prev = m; });
       const lastMine = [...list].reverse().find(m=>m.from==='me'); const lastAll = list[list.length-1];
-      if(lastMine && lastAll===lastMine && c.seen && c.seen>=lastMine.at) msgs.append(h('div',{class:'seen'},'Seen'));
-      if(BUSY[pid] && BUSY[pid].typing) msgs.append(h('div',{class:'msgrow'}, avatar(who,28), h('div',{class:'msg them'}, h('span',{class:'typingdots'},h('i'),h('i'),h('i')))));
+      if(lastMine && lastAll===lastMine && c.seen && c.seen>=lastMine.at) add(h('div',{class:'seen'},'Seen'));
+      if(BUSY[pid] && BUSY[pid].typing) add(bubbles.get('typing', () => h('div',{class:'msgrow'}, avatar(who,28), h('div',{class:'msg them'}, h('span',{class:'typingdots'},h('i'),h('i'),h('i'))))));
+      msgs.replaceChildren(...out); bubbles.done();
       const rel = head.querySelector('.relem'); if(rel) rel.textContent = lv().em ? ' '+lv().em : '';
       c.read = Math.max(c.read, now()); saveChat(pid);
       if(stick || atBottom) requestAnimationFrame(()=>{ sc.scrollTop = sc.scrollHeight; }); }
